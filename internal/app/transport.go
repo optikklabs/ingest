@@ -142,10 +142,10 @@ func (a *App) addLagPollerActors(parentCtx context.Context, g *run.Group) {
 }
 
 func (a *App) addConsumerActors(parentCtx context.Context, g *run.Group) {
-	for _, c := range a.Infra.Consumers {
+	for _, runFn := range a.Infra.Consumers {
 		runCtx, cancel := context.WithCancel(parentCtx)
 		g.Add(func() error {
-			c.Run(runCtx)
+			runFn(runCtx)
 			return nil
 		}, func(error) { cancel() })
 	}

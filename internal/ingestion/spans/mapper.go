@@ -86,7 +86,7 @@ func buildSpanRow(tenantID int64, baseAttrs map[string]string, dims fingerprint.
 	httpURL := otlp.FirstNonEmpty(spanMap, "http.url", "url.full")
 	httpHost := otlp.FirstNonEmpty(spanMap, "http.host", "net.host.name")
 	httpStatus := otlp.FirstNonEmpty(spanMap, "http.status_code", "http.response.status_code")
-	dbSystem := otlp.FirstNonEmpty(spanMap, "db.system", "db.system.name")
+	dbSystem := otlp.FirstNonEmpty(spanMap, "db.system.name", "db.system")
 	dbName := otlp.FirstNonEmpty(spanMap, "db.name", "db.namespace")
 	dbStatement := otlp.FirstNonEmpty(spanMap, "db.statement", "db.query.text")
 
@@ -251,42 +251,30 @@ func serializeLinks(links []*trace.Span_Link) []*schema.Row_SpanLink {
 	return out
 }
 
-var promotedSpanKeys = []string{
-	"http.method", "http.request.method",
-	"http.url", "url.full",
-	"http.host", "net.host.name",
-	"http.status_code", "http.response.status_code",
-	"exception.type", "exception.message", "exception.stacktrace", "exception.escaped",
-	"service.name", "host.name", "k8s.pod.name", "service.version", "deployment.environment",
-	"peer.service", "http.route",
-	"db.system", "db.system.name", "db.name", "db.namespace", "db.statement", "db.query.text",
-	"gen_ai.provider.name", "gen_ai.system", "gen_ai.operation.name", "gen_ai.request.model", "gen_ai.response.model",
-	"gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens",
-	"gen_ai.usage.prompt_tokens", "gen_ai.usage.completion_tokens",
-	"gen_ai.prompt", "gen_ai.completion",
-	"gen_ai.input.messages", "gen_ai.output.messages",
-	"gen_ai.request.user", "langfuse.user.id",
-	"gen_ai.conversation.id", "langfuse.session.id",
-	"langfuse.release", "langfuse.trace.tags", "optikk.llm.tags",
-	"langfuse.prompt.name", "optikk.prompt.name",
-	"langfuse.prompt.version", "optikk.prompt.version",
-	"langfuse.observation.type", "gen_ai.observation.type", "optikk.eval",
+var promotedKeysMap = map[string]bool{
+	"http.method": true, "http.request.method": true,
+	"http.url": true, "url.full": true,
+	"http.host": true, "net.host.name": true,
+	"http.status_code": true, "http.response.status_code": true,
+	"exception.type": true, "exception.message": true, "exception.stacktrace": true, "exception.escaped": true,
+	"service.name": true, "host.name": true, "k8s.pod.name": true, "service.version": true, "deployment.environment": true,
+	"peer.service": true, "http.route": true,
+	"db.system": true, "db.system.name": true, "db.name": true, "db.namespace": true, "db.statement": true, "db.query.text": true,
+	"gen_ai.provider.name": true, "gen_ai.system": true, "gen_ai.operation.name": true, "gen_ai.request.model": true, "gen_ai.response.model": true,
+	"gen_ai.usage.input_tokens": true, "gen_ai.usage.output_tokens": true,
+	"gen_ai.usage.prompt_tokens": true, "gen_ai.usage.completion_tokens": true,
+	"gen_ai.prompt": true, "gen_ai.completion": true,
+	"gen_ai.input.messages": true, "gen_ai.output.messages": true,
+	"gen_ai.request.user": true, "langfuse.user.id": true,
+	"gen_ai.conversation.id": true, "langfuse.session.id": true,
+	"langfuse.release": true, "langfuse.trace.tags": true, "optikk.llm.tags": true,
+	"langfuse.prompt.name": true, "optikk.prompt.name": true,
+	"langfuse.prompt.version": true, "optikk.prompt.version": true,
+	"langfuse.observation.type": true, "gen_ai.observation.type": true, "optikk.eval": true,
 }
 
 // genAIIdentityKeys are generic identity keys promoted only on GenAI spans;
 // every other span keeps them in attributes.
 var genAIIdentityKeys = map[string]bool{"user.id": true, "enduser.id": true, "session.id": true}
 
-var promotedKeysMap = buildPromotedKeysMap()
-
-func buildPromotedKeysMap() map[string]bool {
-	m := make(map[string]bool, len(promotedSpanKeys))
-	for _, k := range promotedSpanKeys {
-		m[k] = true
-	}
-	return m
-}
-
-func isPromotedKey(k string) bool {
-	return promotedKeysMap[k]
-}
+func isPromotedKey(k string) bool { return promotedKeysMap[k] }

@@ -84,7 +84,9 @@ func (a *Authenticator) ResolveTenantID(ctx context.Context, apiKey string) (int
 		if !a.lookupLimiter.Allow() {
 			return int64(0), ErrAuthRateLimited
 		}
-		id, err := a.finder.FindTenantIDByAPIKey(ctx, apiKey)
+		lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		id, err := a.finder.FindTenantIDByAPIKey(lookupCtx, apiKey)
 		if err != nil {
 			if errors.Is(err, ErrInvalidAPIKey) {
 				a.cacheSet(cacheKey, 0, err)

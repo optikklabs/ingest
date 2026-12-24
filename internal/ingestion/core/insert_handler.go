@@ -53,19 +53,24 @@ func dedupToken(signal string, recs []*kgo.Record) string {
 }
 
 func NewInsertHandler[T Row](signal string, writer Writer[T], dlq *DLQ, newRow func() T) kafkainfra.RecordHandler {
-	return func(ctx context.Context, recs []*kgo.Record) error {
+	return func(ctx context.Context, recs []*kgo.Record) {
+		// Derive from WithoutCancel so an already-fetched batch finishes
+		// inserting or parking in the DLQ during graceful shutdown.
+		workCtx := context.WithoutCancel(ctx)
 		// A panic must not escape to the consumer: it would halt commits and
 		// kill every signal consumer in the pod. DLQ the batch like an insert
 		// failure so offsets never advance past an un-inserted, un-DLQ'd batch.
 		defer func() {
 			if p := recover(); p != nil {
-				slog.ErrorContext(ctx, "ingest consumer: handler panic → DLQ",
+				slog.ErrorContext(workCtx, "ingest consumer: handler panic → DLQ",
 					slog.String("signal", signal),
 					slog.Int("records", len(recs)),
 					slog.Any("panic", p),
 					slog.String("stack", string(debug.Stack())),
 				)
-				dlq.PublishAll(ctx, recs, DLQReasonPanic, fmt.Errorf("worker panic: %v", p))
+				dlqCtx, cancel := context.WithTimeout(workCtx, insertTimeout)
+				dlq.PublishAll(dlqCtx, recs, DLQReasonPanic, fmt.Errorf("worker panic: %v", p))
+				cancel()
 			}
 		}()
 		rows := make([]T, 0, len(recs))
@@ -74,7 +79,7 @@ func NewInsertHandler[T Row](signal string, writer Writer[T], dlq *DLQ, newRow f
 			row := newRow()
 			if err := proto.Unmarshal(rec.Value, row); err != nil {
 				metrics.MalformedRecords.WithLabelValues(signal).Inc()
-				slog.WarnContext(ctx, "ingest consumer: dropped malformed record",
+				slog.WarnContext(workCtx, "ingest consumer: dropped malformed record",
 					slog.String("signal", signal),
 					slog.Int("partition", int(rec.Partition)),
 					slog.Int64("offset", rec.Offset),
@@ -85,24 +90,25 @@ func NewInsertHandler[T Row](signal string, writer Writer[T], dlq *DLQ, newRow f
 			rows = append(rows, row)
 		}
 		if len(rows) == 0 {
-			return nil
+			return
 		}
 		// A hung ClickHouse connection must not wedge the worker (and, via
 		// in-order commits, every batch behind it). On expiry the batch is
 		// DLQ'd like any other insert failure — a deadline, not a retry.
-		insertCtx, cancel := context.WithTimeout(ctx, insertTimeout)
+		insertCtx, cancel := context.WithTimeout(workCtx, insertTimeout)
 		defer cancel()
 		insertCtx = clickhouse.Context(insertCtx, clickhouse.WithSettings(clickhouse.Settings{
 			"insert_deduplication_token": dedupToken(signal, recs),
 		}))
 		if err := writer.Insert(insertCtx, rows); err != nil {
-			slog.ErrorContext(ctx, "ingest consumer: ClickHouse insert failed → DLQ",
+			slog.ErrorContext(workCtx, "ingest consumer: ClickHouse insert failed → DLQ",
 				slog.String("signal", signal),
 				slog.Int("rows", len(rows)),
 				slog.Any("error", err),
 			)
-			dlq.PublishAll(ctx, recs, DLQReasonInsertFailure, err)
+			dlqCtx, dlqCancel := context.WithTimeout(workCtx, insertTimeout)
+			dlq.PublishAll(dlqCtx, recs, DLQReasonInsertFailure, err)
+			dlqCancel()
 		}
-		return nil
 	}
 }

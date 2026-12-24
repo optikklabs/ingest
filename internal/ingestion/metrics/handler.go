@@ -2,9 +2,11 @@ package metrics
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	metricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/optikklabs/ingest/internal/ingestion/core"
 	"github.com/optikklabs/ingest/internal/ingestion/ingestionstats"
@@ -53,7 +55,20 @@ func (h *Handler) Export(ctx context.Context, req *metricspb.ExportMetricsServic
 func (h *Handler) publishPair(ctx context.Context, rows []*schema.Row, seriesRows []*seriesschema.SeriesRow) error {
 	bucket := h.seriesDedup.Bucket(time.Now())
 	unpublished := h.seriesDedup.FilterUnpublished(seriesRows, bucket)
-	if err := core.PublishMetricPair(ctx, h.seriesPublisher, unpublished, h.metricsPublisher, rows); err != nil {
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.Go(func() error {
+		if err := h.seriesPublisher.Publish(groupCtx, unpublished); err != nil {
+			return fmt.Errorf("metric series publish: %w", err)
+		}
+		return nil
+	})
+	group.Go(func() error {
+		if err := h.metricsPublisher.Publish(groupCtx, rows); err != nil {
+			return fmt.Errorf("metric payload publish: %w", err)
+		}
+		return nil
+	})
+	if err := group.Wait(); err != nil {
 		return err
 	}
 	h.seriesDedup.MarkPublished(unpublished, bucket)

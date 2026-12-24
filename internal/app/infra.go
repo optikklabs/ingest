@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -17,17 +18,13 @@ import (
 	kafkainfra "github.com/optikklabs/ingest/internal/infra/kafka"
 )
 
-type ConsumerRunner interface {
-	Run(ctx context.Context)
-}
-
 type Infra struct {
 	DB            *sql.DB
 	CH            clickhouse.Conn
 	Authenticator *auth.Authenticator
 	Ingest        []Module
 	LagPollers    []*kafkainfra.LagPoller
-	Consumers     []ConsumerRunner
+	Consumers     []func(context.Context)
 
 	KafkaProducer   *kgo.Client
 	consumerClients []*kgo.Client
@@ -124,13 +121,14 @@ func (i *Infra) Close() error {
 		i.KafkaProducer.Close()
 		slog.Info("kafka producer closed")
 	}
+	var closeErr error
 	if i.CH != nil {
-		_ = i.CH.Close()
+		closeErr = errors.Join(closeErr, i.CH.Close())
 		slog.Info("clickhouse connection closed")
 	}
 	if i.DB != nil {
-		_ = i.DB.Close()
+		closeErr = errors.Join(closeErr, i.DB.Close())
 		slog.Info("mysql connection closed")
 	}
-	return nil
+	return closeErr
 }

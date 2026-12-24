@@ -68,6 +68,12 @@ func (c Config) Validate() error {
 	if len(c.KafkaBrokers()) == 0 {
 		return errors.New("kafka.broker_list must name at least one broker")
 	}
+	if c.Kafka.ConsumerInsertWorkers <= 0 {
+		return errors.New("kafka.consumer_insert_workers must be positive")
+	}
+	if c.Ingestion.StatsFlushIntervalSeconds <= 0 {
+		return errors.New("ingestion.stats_flush_interval_seconds must be positive")
+	}
 	return nil
 }
 

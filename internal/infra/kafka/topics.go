@@ -9,6 +9,7 @@ import (
 
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
+	"github.com/twmb/franz-go/pkg/kgo"
 )
 
 const (
@@ -20,6 +21,15 @@ const (
 	SignalLLMScores      = "llm_scores"
 )
 
+var AllSignals = []string{
+	SignalSpans,
+	SignalLogs,
+	SignalMetrics,
+	SignalMetricSeries,
+	SignalIngestionStats,
+	SignalLLMScores,
+}
+
 type TopicSpec struct {
 	Name           string
 	Partitions     int32
@@ -27,12 +37,7 @@ type TopicSpec struct {
 	RetentionHours int
 }
 
-func EnsureTopics(ctx context.Context, brokers []string, specs []TopicSpec) error {
-	cli, err := NewProducerClient(Config{Brokers: brokers})
-	if err != nil {
-		return fmt.Errorf("kafka ensure topics: client: %w", err)
-	}
-	defer cli.Close()
+func EnsureTopics(ctx context.Context, cli *kgo.Client, specs []TopicSpec) error {
 	adm := kadm.NewClient(cli)
 	for _, s := range specs {
 		if s.Name == "" || s.Partitions <= 0 || s.Replicas <= 0 {

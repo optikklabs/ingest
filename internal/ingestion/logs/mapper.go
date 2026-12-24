@@ -66,9 +66,7 @@ type resourceContext struct {
 	missing []string
 }
 
-func newResourceContext(resourceMap map[string]string) resourceContext {
-	res := make(map[string]string, len(resourceMap))
-	maps.Copy(res, resourceMap)
+func newResourceContext(res map[string]string) resourceContext {
 	var missing []string
 	for _, k := range resourceFallbackKeys {
 		if res[k] == "" {

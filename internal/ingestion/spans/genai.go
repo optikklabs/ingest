@@ -38,7 +38,7 @@ type genAI struct {
 var genAIMarkerKeys = []string{
 	"gen_ai.conversation.id", "gen_ai.request.user",
 	"langfuse.session.id", "langfuse.user.id",
-	"langfuse.observation.type", "gen_ai.observation.type",
+	"langfuse.observation.type", "gen_ai.observation.type", "optikk.eval",
 }
 
 // extractGenAI reads the GenAI fields of a span. resourceVersion is the

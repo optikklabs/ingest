@@ -107,13 +107,6 @@ var (
 		Help:      "Kafka fetch errors surfaced by the consume loop, by signal.",
 	}, []string{"signal"})
 
-	ConsumerBatchesDropped = promauto.NewCounterVec(prometheus.CounterOpts{
-		Namespace: "optikk",
-		Subsystem: "ingest",
-		Name:      "consumer_batches_dropped_total",
-		Help:      "Batches whose handler failed; offsets commit anyway (accepted loss), by signal.",
-	}, []string{"signal"})
-
 	SeriesDedupHits = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "optikk",
 		Subsystem: "ingest",

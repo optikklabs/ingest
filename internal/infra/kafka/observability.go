@@ -5,12 +5,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
-	"github.com/twmb/franz-go/pkg/kmsg"
 
 	"github.com/optikklabs/ingest/internal/infra/metrics"
 )
@@ -31,21 +32,28 @@ func WithHooks(group, topic string) kgo.Opt {
 	return kgo.WithHooks(hooks{group: group, topic: topic})
 }
 
+func isDLQRecord(r *kgo.Record) bool {
+	return slices.ContainsFunc(r.Headers, func(h kgo.RecordHeader) bool { return h.Key == "x-dlq-signal" })
+}
+
 func (hooks) OnProduceRecordUnbuffered(r *kgo.Record, err error) {
+	if !r.Timestamp.IsZero() {
+		metrics.KafkaProduceDuration.WithLabelValues(r.Topic).Observe(time.Since(r.Timestamp).Seconds())
+	}
+	if err != nil {
+		slog.Debug("kafka produce failed", slog.String("topic", r.Topic), slog.Any("error", err))
+	}
+	// DLQ publishes carry x-dlq-signal and already report via dlq_records_total.
+	if isDLQRecord(r) {
+		return
+	}
 	signal := signalFromTopic(r.Topic)
 	result := "ok"
 	if err != nil {
 		result = "err"
-		slog.Debug("kafka produce failed",
-			slog.String("topic", r.Topic),
-			slog.Any("error", err),
-		)
 	}
 	metrics.IngestRecordsTotal.WithLabelValues(signal, result).Inc()
 	metrics.IngestRecordBytes.WithLabelValues(signal).Add(float64(len(r.Value)))
-	if !r.Timestamp.IsZero() {
-		metrics.KafkaProduceDuration.WithLabelValues(r.Topic).Observe(time.Since(r.Timestamp).Seconds())
-	}
 }
 
 func (hooks) OnFetchRecordUnbuffered(r *kgo.Record, _ bool) {
@@ -78,20 +86,9 @@ func (h hooks) OnGroupManageError(err error) {
 	)
 }
 
-var knownSignals = map[string]struct{}{
-	SignalSpans:          {},
-	SignalLogs:           {},
-	SignalMetrics:        {},
-	SignalMetricSeries:   {},
-	SignalIngestionStats: {},
-	SignalLLMScores:      {},
-}
-
 func signalFromTopic(topic string) string {
-	if i := strings.LastIndexByte(topic, '.'); i >= 0 {
-		if _, ok := knownSignals[topic[i+1:]]; ok {
-			return topic[i+1:]
-		}
+	if i := strings.LastIndexByte(topic, '.'); i >= 0 && slices.Contains(AllSignals, topic[i+1:]) {
+		return topic[i+1:]
 	}
 	return "unknown"
 }
@@ -143,95 +140,35 @@ type partKey struct {
 }
 
 func fetchGroupLag(ctx context.Context, client *kgo.Client, groupID, topic string) (map[partKey]int64, error) {
-	partitions, err := fetchPartitions(ctx, client, topic)
-	if err != nil {
-		return nil, fmt.Errorf("metadata: %w", err)
-	}
-	if len(partitions) == 0 {
-		return nil, nil
-	}
-	committed, err := fetchCommittedOffsets(ctx, client, groupID, topic, partitions)
-	if err != nil {
-		return nil, fmt.Errorf("offset-fetch: %w", err)
-	}
-	end, err := fetchEndOffsets(ctx, client, topic, partitions)
+	adm := kadm.NewClient(client)
+	endOffsets, err := adm.ListEndOffsets(ctx, topic)
 	if err != nil {
 		return nil, fmt.Errorf("list-offsets: %w", err)
 	}
+	committedOffsets, err := adm.FetchOffsets(ctx, groupID)
+	if err != nil {
+		return nil, fmt.Errorf("offset-fetch: %w", err)
+	}
+	topicEnds, ok := endOffsets[topic]
+	if !ok {
+		return nil, nil
+	}
+	partitions := make([]int32, 0, len(topicEnds))
+	end := make(map[int32]int64, len(topicEnds))
+	committed := make(map[int32]int64, len(topicEnds))
+	for pid, lo := range topicEnds {
+		if lo.Err != nil || pid < 0 {
+			continue
+		}
+		partitions = append(partitions, pid)
+		end[pid] = lo.Offset
+		if co, found := committedOffsets.Lookup(topic, pid); found && co.Err == nil {
+			committed[pid] = co.At
+		} else {
+			committed[pid] = -1
+		}
+	}
 	return diffLag(topic, partitions, committed, end), nil
-}
-
-func fetchPartitions(ctx context.Context, client *kgo.Client, topic string) ([]int32, error) {
-	req := kmsg.NewPtrMetadataRequest()
-	t := kmsg.NewMetadataRequestTopic()
-	t.Topic = new(topic)
-	req.Topics = append(req.Topics, t)
-	resp, err := req.RequestWith(ctx, client)
-	if err != nil {
-		return nil, err
-	}
-	for _, tr := range resp.Topics {
-		if tr.Topic == nil || *tr.Topic != topic {
-			continue
-		}
-		out := make([]int32, 0, len(tr.Partitions))
-		for _, pr := range tr.Partitions {
-			out = append(out, pr.Partition)
-		}
-		return out, nil
-	}
-	return nil, nil
-}
-
-func fetchCommittedOffsets(ctx context.Context, client *kgo.Client, groupID, topic string, partitions []int32) (map[int32]int64, error) {
-	req := kmsg.NewPtrOffsetFetchRequest()
-	req.Group = groupID
-	rt := kmsg.NewOffsetFetchRequestTopic()
-	rt.Topic = topic
-	rt.Partitions = append(rt.Partitions, partitions...)
-	req.Topics = append(req.Topics, rt)
-	resp, err := req.RequestWith(ctx, client)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[int32]int64, len(partitions))
-	for _, tr := range resp.Topics {
-		if tr.Topic != topic {
-			continue
-		}
-		for _, pr := range tr.Partitions {
-			out[pr.Partition] = pr.Offset
-		}
-	}
-	return out, nil
-}
-
-func fetchEndOffsets(ctx context.Context, client *kgo.Client, topic string, partitions []int32) (map[int32]int64, error) {
-	req := kmsg.NewPtrListOffsetsRequest()
-	req.ReplicaID = -1
-	rt := kmsg.NewListOffsetsRequestTopic()
-	rt.Topic = topic
-	for _, pid := range partitions {
-		rp := kmsg.NewListOffsetsRequestTopicPartition()
-		rp.Partition = pid
-		rp.Timestamp = -1
-		rt.Partitions = append(rt.Partitions, rp)
-	}
-	req.Topics = append(req.Topics, rt)
-	resp, err := req.RequestWith(ctx, client)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[int32]int64, len(partitions))
-	for _, tr := range resp.Topics {
-		if tr.Topic != topic {
-			continue
-		}
-		for _, pr := range tr.Partitions {
-			out[pr.Partition] = pr.Offset
-		}
-	}
-	return out, nil
 }
 
 func diffLag(topic string, partitions []int32, committed, end map[int32]int64) map[partKey]int64 {

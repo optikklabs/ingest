@@ -11,7 +11,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-const apiKeyHeader = "x-api-key"
+const APIKeyHeader = "x-api-key"
 
 func UnaryInterceptor(resolver TenantResolver) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
@@ -45,11 +45,16 @@ func resolveFromContext(ctx context.Context, resolver TenantResolver) (int64, er
 	if !ok {
 		return 0, status.Error(codes.Unauthenticated, "missing metadata")
 	}
-	keys := md.Get(apiKeyHeader)
+	keys := md.Get(APIKeyHeader)
 	if len(keys) == 0 {
 		return 0, status.Error(codes.Unauthenticated, "missing x-api-key metadata header")
 	}
-	apiKey := keys[0]
+	return ResolveGRPC(ctx, resolver, keys[0])
+}
+
+// ResolveGRPC resolves apiKey to a tenant ID, logging failures with a masked
+// key and returning a gRPC status error suitable for both gRPC and HTTP OTLP.
+func ResolveGRPC(ctx context.Context, resolver TenantResolver, apiKey string) (int64, error) {
 	tenantID, err := resolver.ResolveTenantID(ctx, apiKey)
 	if err != nil {
 		slog.WarnContext(ctx, "ingest auth failed", slog.String("apiKey", maskKey(apiKey)), slog.Any("error", err))

@@ -5,11 +5,17 @@ import (
 	"encoding/binary"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/twmb/franz-go/pkg/kgo"
+	logspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
+	metricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
+	tracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	"google.golang.org/grpc"
 
+	"github.com/optikklabs/ingest/internal/auth"
 	"github.com/optikklabs/ingest/internal/config"
 	kafkainfra "github.com/optikklabs/ingest/internal/infra/kafka"
 	"github.com/optikklabs/ingest/internal/ingestion/core"
@@ -19,11 +25,11 @@ import (
 	llmscoresschema "github.com/optikklabs/ingest/internal/ingestion/llmscores/schema"
 	logsignal "github.com/optikklabs/ingest/internal/ingestion/logs"
 	logsschema "github.com/optikklabs/ingest/internal/ingestion/logs/schema"
-
 	metricsignal "github.com/optikklabs/ingest/internal/ingestion/metrics"
 	metricsschema "github.com/optikklabs/ingest/internal/ingestion/metrics/schema"
 	metricseries "github.com/optikklabs/ingest/internal/ingestion/metricseries"
 	metricseriesschema "github.com/optikklabs/ingest/internal/ingestion/metricseries/schema"
+	"github.com/optikklabs/ingest/internal/ingestion/otlphttp"
 	spansignal "github.com/optikklabs/ingest/internal/ingestion/spans"
 	spansschema "github.com/optikklabs/ingest/internal/ingestion/spans/schema"
 )
@@ -33,14 +39,26 @@ type ingestBundle struct {
 	producerClient  *kgo.Client
 	consumerClients []*kgo.Client
 	lagPollers      []*kafkainfra.LagPoller
-	consumers       []ConsumerRunner
+	consumers       []func(context.Context)
 	closers         []func()
+}
+
+type otlpModule struct {
+	registerGRPC func(*grpc.Server)
+	httpPath     string
+	httpHandler  func(auth.TenantResolver) http.HandlerFunc
+}
+
+func (m *otlpModule) RegisterGRPC(srv *grpc.Server) { m.registerGRPC(srv) }
+
+func (m *otlpModule) RegisterOTLPHTTP(mux *http.ServeMux, resolver auth.TenantResolver) {
+	mux.Handle(m.httpPath, m.httpHandler(resolver))
 }
 
 type signalWiring struct {
 	signal string
 	cfg    config.SignalConfig
-	wire   func(signalWireInput) (Module, ConsumerRunner)
+	wire   func(signalWireInput) (Module, func(context.Context))
 }
 
 type signalWireInput struct {
@@ -56,9 +74,8 @@ type signalWireInput struct {
 	registerCloser        func(func())
 }
 
-func newStatsProducer(in signalWireInput) *core.Producer[*statsschema.StatRow] {
-	topic := kafkainfra.IngestTopic(in.topicPrefix, kafkainfra.SignalIngestionStats)
-	return core.NewProducer[*statsschema.StatRow](topic, in.producerBase)
+func newStatsProducer(topicPrefix string, producerBase *kafkainfra.Producer) *core.Producer[*statsschema.StatRow] {
+	return core.NewProducer[*statsschema.StatRow](kafkainfra.IngestTopic(topicPrefix, kafkainfra.SignalIngestionStats), producerBase)
 }
 
 // fingerprintKey spreads metric rows across partitions; tenant keying would
@@ -67,89 +84,95 @@ func fingerprintKey(fingerprint uint64) []byte {
 	return binary.BigEndian.AppendUint64(nil, fingerprint)
 }
 
-func wireSpans(in signalWireInput) (Module, ConsumerRunner) {
+func insertConsumer[T core.Row](c *kafkainfra.Consumer, signal string, writer core.Writer[T], dlq *core.DLQ, newRow func() T) func(context.Context) {
+	handle := core.NewInsertHandler(signal, writer, dlq, newRow)
+	return func(ctx context.Context) { c.Run(ctx, handle) }
+}
+
+func newRow[T any]() *T { return new(T) }
+
+func wireSpans(in signalWireInput) (Module, func(context.Context)) {
 	// Trace-keyed so a whole trace stays on one partition while a tenant's
 	// volume spreads across all of them.
 	producer := core.NewProducer[*spansschema.Row](in.ingestTopic, in.producerBase).
 		WithKeyFunc(func(r *spansschema.Row) []byte { return []byte(r.GetTraceId()) })
 
 	scoresTopic := kafkainfra.IngestTopic(in.topicPrefix, kafkainfra.SignalLLMScores)
-	scoresProducer := core.NewProducer[*llmscoresschema.ScoreRow](scoresTopic, in.producerBase).WithKeyFunc(func(r *llmscoresschema.ScoreRow) []byte {
-		return []byte(r.GetTraceId())
-	})
+	scoresProducer := core.NewProducer[*llmscoresschema.ScoreRow](scoresTopic, in.producerBase).
+		WithKeyFunc(func(r *llmscoresschema.ScoreRow) []byte { return []byte(r.GetTraceId()) })
 
-	scoresPublisher := core.NewAsyncPublisher[*llmscoresschema.ScoreRow](scoresProducer, kafkainfra.SignalSpans, kafkainfra.SignalLLMScores, in.sidePublishQueueSize, in.sidePublishWorkers)
+	scoresPublisher := core.NewAsyncPublisher(scoresProducer, kafkainfra.SignalSpans, kafkainfra.SignalLLMScores, in.sidePublishQueueSize, in.sidePublishWorkers)
 	in.registerCloser(scoresPublisher.Close)
 
-	writer := spansignal.NewClickHouseWriter(in.ch)
 	dlq := core.NewDLQ(in.producerBase, in.dlqTopic, kafkainfra.SignalSpans)
-	consumer := core.NewInsertConsumer(in.consumer, kafkainfra.SignalSpans, writer, dlq, func() *spansschema.Row { return &spansschema.Row{} })
-
+	consumer := insertConsumer(in.consumer, kafkainfra.SignalSpans, spansignal.NewClickHouseWriter(in.ch), dlq, newRow[spansschema.Row])
 	handler := spansignal.NewHandler(producer, scoresPublisher, in.stats)
-	mod := spansignal.NewModule(spansignal.Deps{Handler: handler})
+	mod := &otlpModule{
+		registerGRPC: func(s *grpc.Server) { tracepb.RegisterTraceServiceServer(s, handler) },
+		httpPath:     "/v1/traces",
+		httpHandler: func(r auth.TenantResolver) http.HandlerFunc {
+			return otlphttp.Export(r, newRow[tracepb.ExportTraceServiceRequest], handler.Export)
+		},
+	}
 	return mod, consumer
 }
 
-func wireLogs(in signalWireInput) (Module, ConsumerRunner) {
+func wireLogs(in signalWireInput) (Module, func(context.Context)) {
 	producer := core.NewProducer[*logsschema.Row](in.ingestTopic, in.producerBase).
 		WithKeyFunc(func(r *logsschema.Row) []byte { return []byte(r.GetLogId()) })
 
-	dataWriter := logsignal.NewDataWriter(in.ch)
 	dlq := core.NewDLQ(in.producerBase, in.dlqTopic, kafkainfra.SignalLogs)
-	consumer := core.NewInsertConsumer(in.consumer, kafkainfra.SignalLogs, dataWriter, dlq, func() *logsschema.Row { return &logsschema.Row{} })
-
+	consumer := insertConsumer(in.consumer, kafkainfra.SignalLogs, logsignal.NewDataWriter(in.ch), dlq, newRow[logsschema.Row])
 	handler := logsignal.NewHandler(producer, in.stats)
-	mod := logsignal.NewModule(logsignal.Deps{Handler: handler})
+	mod := &otlpModule{
+		registerGRPC: func(s *grpc.Server) { logspb.RegisterLogsServiceServer(s, handler) },
+		httpPath:     "/v1/logs",
+		httpHandler: func(r auth.TenantResolver) http.HandlerFunc {
+			return otlphttp.Export(r, newRow[logspb.ExportLogsServiceRequest], handler.Export)
+		},
+	}
 	return mod, consumer
 }
 
-func wireMetrics(seriesDedup *metricseries.Dedup) func(signalWireInput) (Module, ConsumerRunner) {
-	return func(in signalWireInput) (Module, ConsumerRunner) {
+func wireMetrics(seriesDedup *metricseries.Dedup) func(signalWireInput) (Module, func(context.Context)) {
+	return func(in signalWireInput) (Module, func(context.Context)) {
 		metricsProducer := core.NewProducer[*metricsschema.Row](in.ingestTopic, in.producerBase).
 			WithKeyFunc(func(r *metricsschema.Row) []byte { return fingerprintKey(r.GetFingerprint()) })
 		seriesTopic := kafkainfra.IngestTopic(in.topicPrefix, kafkainfra.SignalMetricSeries)
 		seriesProducer := core.NewProducer[*metricseriesschema.SeriesRow](seriesTopic, in.producerBase).
 			WithKeyFunc(func(r *metricseriesschema.SeriesRow) []byte { return fingerprintKey(r.GetFingerprint()) })
 
-		writer := metricsignal.NewMetricsClickHouseWriter(in.ch)
 		dlq := core.NewDLQ(in.producerBase, in.dlqTopic, kafkainfra.SignalMetrics)
-		consumer := core.NewInsertConsumer(in.consumer, kafkainfra.SignalMetrics, writer, dlq, func() *metricsschema.Row { return &metricsschema.Row{} })
-		mod := metricsignal.NewModule(metricsignal.Deps{
-			Handler: metricsignal.NewHandler(metricsProducer, seriesProducer, seriesDedup, in.stats),
-		})
+		consumer := insertConsumer(in.consumer, kafkainfra.SignalMetrics, metricsignal.NewMetricsClickHouseWriter(in.ch), dlq, newRow[metricsschema.Row])
+		handler := metricsignal.NewHandler(metricsProducer, seriesProducer, seriesDedup, in.stats)
+		mod := &otlpModule{
+			registerGRPC: func(s *grpc.Server) { metricspb.RegisterMetricsServiceServer(s, handler) },
+			httpPath:     "/v1/metrics",
+			httpHandler: func(r auth.TenantResolver) http.HandlerFunc {
+				return otlphttp.Export(r, newRow[metricspb.ExportMetricsServiceRequest], handler.Export)
+			},
+		}
 		return mod, consumer
 	}
 }
 
 func insertOnly[T core.Row](
 	newWriter func(clickhouse.Conn) core.Writer[T],
-	newRow func() T,
-) func(signalWireInput) (Module, ConsumerRunner) {
-	return func(in signalWireInput) (Module, ConsumerRunner) {
-		writer := newWriter(in.ch)
+	newRowFn func() T,
+) func(signalWireInput) (Module, func(context.Context)) {
+	return func(in signalWireInput) (Module, func(context.Context)) {
 		dlq := core.NewDLQ(in.producerBase, in.dlqTopic, in.signal)
-		return nil, core.NewInsertConsumer(in.consumer, in.signal, writer, dlq, newRow)
+		return nil, insertConsumer(in.consumer, in.signal, newWriter(in.ch), dlq, newRowFn)
 	}
 }
 
-func newRow[T any]() *T { return new(T) }
-
 func ingestTopicSpecs(wirings []signalWiring, topicPrefix, dlqPrefix string, dlqRetentionHours int) []kafkainfra.TopicSpec {
 	specs := make([]kafkainfra.TopicSpec, 0, len(wirings)*2)
-	seen := make(map[string]struct{}, len(wirings)*2)
 	for _, w := range wirings {
-		for _, spec := range []kafkainfra.TopicSpec{
-			{Name: kafkainfra.IngestTopic(topicPrefix, w.signal), RetentionHours: w.cfg.RetentionHours},
-			{Name: kafkainfra.DLQTopic(dlqPrefix, w.signal), RetentionHours: dlqRetentionHours},
-		} {
-			if _, exists := seen[spec.Name]; exists {
-				continue
-			}
-			seen[spec.Name] = struct{}{}
-			spec.Partitions = int32(w.cfg.Partitions)
-			spec.Replicas = int16(w.cfg.Replicas)
-			specs = append(specs, spec)
-		}
+		specs = append(specs,
+			kafkainfra.TopicSpec{Name: kafkainfra.IngestTopic(topicPrefix, w.signal), Partitions: int32(w.cfg.Partitions), Replicas: int16(w.cfg.Replicas), RetentionHours: w.cfg.RetentionHours},
+			kafkainfra.TopicSpec{Name: kafkainfra.DLQTopic(dlqPrefix, w.signal), Partitions: int32(w.cfg.Partitions), Replicas: int16(w.cfg.Replicas), RetentionHours: dlqRetentionHours},
+		)
 	}
 	return specs
 }
@@ -160,19 +183,12 @@ func buildIngest(cfg config.Config, ch clickhouse.Conn) (ingestBundle, error) {
 	dlqPrefix := cfg.KafkaDLQPrefix()
 
 	wirings := []signalWiring{
-		{signal: kafkainfra.SignalSpans, cfg: cfg.IngestSignal("spans"), wire: wireSpans},
-		{signal: kafkainfra.SignalLogs, cfg: cfg.IngestSignal("logs"), wire: wireLogs},
-
-		{signal: kafkainfra.SignalMetrics, cfg: cfg.IngestSignal("metrics"), wire: wireMetrics(metricseries.NewDedup(cfg.SeriesDedupSize(), cfg.SeriesRepublishInterval()))},
-		{signal: kafkainfra.SignalMetricSeries, cfg: cfg.IngestSignal("metric_series"), wire: insertOnly(metricseries.NewClickHouseWriter, newRow[metricseriesschema.SeriesRow])},
-		{signal: kafkainfra.SignalIngestionStats, cfg: cfg.IngestSignal("ingestion_stats"), wire: insertOnly(ingestionstats.NewClickHouseWriter, newRow[statsschema.StatRow])},
-		{signal: kafkainfra.SignalLLMScores, cfg: cfg.IngestSignal("llm_scores"), wire: insertOnly(llmscores.NewClickHouseWriter, newRow[llmscoresschema.ScoreRow])},
-	}
-
-	ensureCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := kafkainfra.EnsureTopics(ensureCtx, brokers, ingestTopicSpecs(wirings, topicPrefix, dlqPrefix, cfg.KafkaDLQRetentionHours())); err != nil {
-		return ingestBundle{}, err
+		{signal: kafkainfra.SignalSpans, cfg: cfg.IngestSignal(kafkainfra.SignalSpans), wire: wireSpans},
+		{signal: kafkainfra.SignalLogs, cfg: cfg.IngestSignal(kafkainfra.SignalLogs), wire: wireLogs},
+		{signal: kafkainfra.SignalMetrics, cfg: cfg.IngestSignal(kafkainfra.SignalMetrics), wire: wireMetrics(metricseries.NewDedup(cfg.SeriesDedupSize(), cfg.SeriesRepublishInterval()))},
+		{signal: kafkainfra.SignalMetricSeries, cfg: cfg.IngestSignal(kafkainfra.SignalMetricSeries), wire: insertOnly(metricseries.NewClickHouseWriter, newRow[metricseriesschema.SeriesRow])},
+		{signal: kafkainfra.SignalIngestionStats, cfg: cfg.IngestSignal(kafkainfra.SignalIngestionStats), wire: insertOnly(ingestionstats.NewClickHouseWriter, newRow[statsschema.StatRow])},
+		{signal: kafkainfra.SignalLLMScores, cfg: cfg.IngestSignal(kafkainfra.SignalLLMScores), wire: insertOnly(llmscores.NewClickHouseWriter, newRow[llmscoresschema.ScoreRow])},
 	}
 
 	kcfg := kafkainfra.Config{
@@ -188,23 +204,31 @@ func buildIngest(cfg config.Config, ch clickhouse.Conn) (ingestBundle, error) {
 	if err != nil {
 		return ingestBundle{}, fmt.Errorf("kafka producer client: %w", err)
 	}
+	ensureCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := kafkainfra.EnsureTopics(ensureCtx, producerClient, ingestTopicSpecs(wirings, topicPrefix, dlqPrefix, cfg.KafkaDLQRetentionHours())); err != nil {
+		producerClient.Close()
+		return ingestBundle{}, err
+	}
 	slog.Info("kafka producer client connected", slog.Any("brokers", brokers))
 	producerBase := kafkainfra.NewProducer(producerClient)
-	stats := ingestionstats.NewHourlyRecorder(newStatsProducer(signalWireInput{topicPrefix: topicPrefix, producerBase: producerBase}), cfg.StatsFlushInterval())
+	stats := ingestionstats.NewHourlyRecorder(newStatsProducer(topicPrefix, producerBase), cfg.StatsFlushInterval())
 
 	b := ingestBundle{
 		producerClient:  producerClient,
 		modules:         make([]Module, 0, len(wirings)),
 		consumerClients: make([]*kgo.Client, 0, len(wirings)),
 		lagPollers:      make([]*kafkainfra.LagPoller, 0, len(wirings)),
-		consumers:       make([]ConsumerRunner, 0, len(wirings)),
+		consumers:       make([]func(context.Context), 0, len(wirings)),
 	}
 	b.closers = append(b.closers, stats.Close)
 	closeOnErr := func() {
 		for _, c := range b.consumerClients {
 			c.Close()
 		}
-		stats.Close()
+		for _, closeFn := range b.closers {
+			closeFn()
+		}
 		producerClient.Close()
 	}
 

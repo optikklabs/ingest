@@ -2,7 +2,6 @@ package kafka
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -11,6 +10,8 @@ import (
 
 	"github.com/optikklabs/ingest/internal/infra/metrics"
 )
+
+const commitTimeout = 10 * time.Second
 
 type Consumer struct {
 	client         *kgo.Client
@@ -23,11 +24,12 @@ func NewConsumer(client *kgo.Client, maxPollRecords, workers int, signal string)
 	return &Consumer{client: client, maxPollRecords: maxPollRecords, workers: workers, signal: signal}
 }
 
-type RecordHandler func(ctx context.Context, recs []*kgo.Record) error
+// RecordHandler processes a batch; it owns panic recovery and DLQ handling.
+type RecordHandler func(ctx context.Context, recs []*kgo.Record)
 
 type batchJob struct {
 	recs []*kgo.Record
-	done chan error
+	done chan struct{}
 }
 
 func (c *Consumer) Run(ctx context.Context, handle RecordHandler) {
@@ -72,7 +74,7 @@ func (c *Consumer) fetchLoop(ctx context.Context, workerChan chan<- batchJob, co
 
 		job := batchJob{
 			recs: recs,
-			done: make(chan error, 1),
+			done: make(chan struct{}),
 		}
 
 		select {
@@ -93,36 +95,24 @@ func (c *Consumer) fetchLoop(ctx context.Context, workerChan chan<- batchJob, co
 
 func (c *Consumer) workerLoop(ctx context.Context, in <-chan batchJob, handle RecordHandler) {
 	for job := range in {
-		(func(j batchJob) {
-			var err error
-			defer func() {
-				if r := recover(); r != nil {
-					err = fmt.Errorf("worker panic: %v", r)
-					slog.ErrorContext(ctx, "kafka worker panic recovered", slog.Any("panic", r))
-				}
-				j.done <- err
-			}()
-			start := time.Now()
-			err = handle(ctx, j.recs)
-			if err != nil {
-				slog.ErrorContext(ctx, "kafka handler error", slog.Any("error", err), slog.Int("records", len(j.recs)))
-			} else {
-				metrics.ConsumerBatchInsertDuration.WithLabelValues(c.signal).Observe(time.Since(start).Seconds())
-			}
-		})(job)
+		start := time.Now()
+		handle(ctx, job.recs)
+		metrics.ConsumerBatchInsertDuration.WithLabelValues(c.signal).Observe(time.Since(start).Seconds())
+		close(job.done)
 	}
 }
 
 // committerLoop commits offsets in fetch order. A failed batch is already
 // counted and parked in the DLQ by the handler; its offset commits anyway.
+// Commit uses a detached deadline so batches fetched before shutdown commit.
 func (c *Consumer) committerLoop(ctx context.Context, in <-chan batchJob) {
 	for job := range in {
-		if err := <-job.done; err != nil {
-			metrics.ConsumerBatchesDropped.WithLabelValues(c.signal).Inc()
+		<-job.done
+		commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commitTimeout)
+		if err := c.client.CommitRecords(commitCtx, job.recs...); err != nil {
+			slog.ErrorContext(commitCtx, "kafka commit error", slog.Any("error", err))
 		}
-		if err := c.client.CommitRecords(ctx, job.recs...); err != nil {
-			slog.ErrorContext(ctx, "kafka commit error", slog.Any("error", err))
-		}
+		cancel()
 		metrics.ConsumerInflightBatches.WithLabelValues(c.signal).Dec()
 	}
 }

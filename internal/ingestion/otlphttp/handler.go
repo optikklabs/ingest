@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strings"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -27,18 +28,9 @@ func Export[Req proto.Message, Resp proto.Message](resolver auth.TenantResolver,
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		key := r.Header.Get("x-api-key")
-		tenant, err := resolver.ResolveTenantID(r.Context(), key)
+		tenant, err := auth.ResolveGRPC(r.Context(), resolver, r.Header.Get(auth.APIKeyHeader))
 		if err != nil {
-			switch {
-			case errors.Is(err, auth.ErrMissingAPIKey), errors.Is(err, auth.ErrInvalidAPIKey):
-				http.Error(w, "unauthenticated", http.StatusUnauthorized)
-			case errors.Is(err, auth.ErrAuthRateLimited):
-				w.Header().Set("Retry-After", "1")
-				http.Error(w, "authentication rate limited", http.StatusTooManyRequests)
-			default:
-				http.Error(w, "authentication service unavailable", http.StatusInternalServerError)
-			}
+			writeError(w, err)
 			return
 		}
 		contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -75,7 +67,11 @@ func Export[Req proto.Message, Resp proto.Message](resolver auth.TenantResolver,
 			return
 		}
 		if contentType == "application/x-protobuf" {
-			b, _ := proto.Marshal(resp)
+			b, err := proto.Marshal(resp)
+			if err != nil {
+				http.Error(w, "failed to encode OTLP response", http.StatusInternalServerError)
+				return
+			}
 			w.Header().Set("Content-Type", "application/x-protobuf")
 			_, _ = w.Write(b)
 			return
@@ -89,7 +85,7 @@ func Export[Req proto.Message, Resp proto.Message](resolver auth.TenantResolver,
 // Collector default). The size cap applies to decompressed bytes, so a gzip
 // bomb cannot expand past maxBodyBytes.
 func readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
-	switch r.Header.Get("Content-Encoding") {
+	switch strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding"))) {
 	case "", "identity":
 		return io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	case "gzip":
@@ -112,6 +108,7 @@ func writeError(w http.ResponseWriter, err error) {
 	case codes.InvalidArgument:
 		httpCode = http.StatusBadRequest
 	case codes.ResourceExhausted:
+		w.Header().Set("Retry-After", "1")
 		httpCode = http.StatusTooManyRequests
 	case codes.Unavailable:
 		httpCode = http.StatusServiceUnavailable
