@@ -16,7 +16,7 @@ var seriesColumns = []string{
 	"attributes", "resource_attributes",
 }
 
-func NewClickHouseWriter(ch clickhouse.Conn) core.Writer[*schema.SeriesRow] {
+func NewClickHouseWriter(ch clickhouse.Conn) *core.ClickHouseWriter[*schema.SeriesRow] {
 	return core.NewClickHouseWriter(ch, "optikk.metrics_series", seriesColumns, seriesRowValues)
 }
 

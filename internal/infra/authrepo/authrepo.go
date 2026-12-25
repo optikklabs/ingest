@@ -19,7 +19,7 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
-	"github.com/optikklabs/ingest/internal/auth"
+	"github.com/optikklabs/ingest/internal/infra/auth"
 	dbutil "github.com/optikklabs/ingest/internal/infra/database"
 )
 

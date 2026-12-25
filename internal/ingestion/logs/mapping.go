@@ -20,7 +20,7 @@ var chColumnsData = []string{
 	"body", "resource", "scope_name", "scope_version",
 }
 
-func NewDataWriter(ch clickhouse.Conn) *core.ClickHouseWriter[*schema.Row] {
+func NewClickHouseWriter(ch clickhouse.Conn) *core.ClickHouseWriter[*schema.Row] {
 	return core.NewClickHouseWriter(ch, chTableData, chColumnsData, rowDataValues)
 }
 

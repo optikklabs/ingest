@@ -1,0 +1,22 @@
+# Version control
+.git
+.gitignore
+
+# Documentation
+*.md
+
+# Build output
+bin/
+/ingest
+
+# Local dev / secrets
+.env
+.env.*
+.secrets/
+db/
+
+# IDE / OS
+.vscode
+.idea
+.claude
+.DS_Store

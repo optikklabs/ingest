@@ -1,6 +1,6 @@
 package fingerprint
 
-import "github.com/optikklabs/ingest/internal/infra/otlp"
+import "github.com/optikklabs/ingest/internal/shared/otlp"
 
 type ResourceDimensions struct {
 	Service     string

@@ -19,7 +19,7 @@ var metricsColumns = []string{
 	"cloud_provider", "cloud_account", "cloud_region", "cloud_platform", "k8s_node",
 }
 
-func NewMetricsClickHouseWriter(ch clickhouse.Conn) core.Writer[*schema.Row] {
+func NewClickHouseWriter(ch clickhouse.Conn) *core.ClickHouseWriter[*schema.Row] {
 	return core.NewClickHouseWriter(ch, "optikk.metrics", metricsColumns, metricsRowValues)
 }
 

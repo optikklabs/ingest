@@ -11,9 +11,9 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/twmb/franz-go/pkg/kgo"
 
-	"github.com/optikklabs/ingest/internal/auth"
-	"github.com/optikklabs/ingest/internal/authrepo"
 	"github.com/optikklabs/ingest/internal/config"
+	"github.com/optikklabs/ingest/internal/infra/auth"
+	"github.com/optikklabs/ingest/internal/infra/authrepo"
 	dbutil "github.com/optikklabs/ingest/internal/infra/database"
 	kafkainfra "github.com/optikklabs/ingest/internal/infra/kafka"
 )

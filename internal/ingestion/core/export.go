@@ -8,7 +8,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/optikklabs/ingest/internal/auth"
+	"github.com/optikklabs/ingest/internal/infra/auth"
 	"github.com/optikklabs/ingest/internal/infra/metrics"
 )
 

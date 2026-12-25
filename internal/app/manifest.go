@@ -15,9 +15,10 @@ import (
 	tracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/grpc"
 
-	"github.com/optikklabs/ingest/internal/auth"
 	"github.com/optikklabs/ingest/internal/config"
+	"github.com/optikklabs/ingest/internal/infra/auth"
 	kafkainfra "github.com/optikklabs/ingest/internal/infra/kafka"
+	"github.com/optikklabs/ingest/internal/infra/otlphttp"
 	"github.com/optikklabs/ingest/internal/ingestion/core"
 	ingestionstats "github.com/optikklabs/ingest/internal/ingestion/ingestionstats"
 	statsschema "github.com/optikklabs/ingest/internal/ingestion/ingestionstats/schema"
@@ -29,7 +30,6 @@ import (
 	metricsschema "github.com/optikklabs/ingest/internal/ingestion/metrics/schema"
 	metricseries "github.com/optikklabs/ingest/internal/ingestion/metricseries"
 	metricseriesschema "github.com/optikklabs/ingest/internal/ingestion/metricseries/schema"
-	"github.com/optikklabs/ingest/internal/ingestion/otlphttp"
 	spansignal "github.com/optikklabs/ingest/internal/ingestion/spans"
 	spansschema "github.com/optikklabs/ingest/internal/ingestion/spans/schema"
 )
@@ -122,7 +122,7 @@ func wireLogs(in signalWireInput) (Module, func(context.Context)) {
 		WithKeyFunc(func(r *logsschema.Row) []byte { return []byte(r.GetLogId()) })
 
 	dlq := core.NewDLQ(in.producerBase, in.dlqTopic, kafkainfra.SignalLogs)
-	consumer := insertConsumer(in.consumer, kafkainfra.SignalLogs, logsignal.NewDataWriter(in.ch), dlq, newRow[logsschema.Row])
+	consumer := insertConsumer(in.consumer, kafkainfra.SignalLogs, logsignal.NewClickHouseWriter(in.ch), dlq, newRow[logsschema.Row])
 	handler := logsignal.NewHandler(producer, in.stats)
 	mod := &otlpModule{
 		registerGRPC: func(s *grpc.Server) { logspb.RegisterLogsServiceServer(s, handler) },
@@ -143,7 +143,7 @@ func wireMetrics(seriesDedup *metricseries.Dedup) func(signalWireInput) (Module,
 			WithKeyFunc(func(r *metricseriesschema.SeriesRow) []byte { return fingerprintKey(r.GetFingerprint()) })
 
 		dlq := core.NewDLQ(in.producerBase, in.dlqTopic, kafkainfra.SignalMetrics)
-		consumer := insertConsumer(in.consumer, kafkainfra.SignalMetrics, metricsignal.NewMetricsClickHouseWriter(in.ch), dlq, newRow[metricsschema.Row])
+		consumer := insertConsumer(in.consumer, kafkainfra.SignalMetrics, metricsignal.NewClickHouseWriter(in.ch), dlq, newRow[metricsschema.Row])
 		handler := metricsignal.NewHandler(metricsProducer, seriesProducer, seriesDedup, in.stats)
 		mod := &otlpModule{
 			registerGRPC: func(s *grpc.Server) { metricspb.RegisterMetricsServiceServer(s, handler) },
@@ -157,7 +157,7 @@ func wireMetrics(seriesDedup *metricseries.Dedup) func(signalWireInput) (Module,
 }
 
 func insertOnly[T core.Row](
-	newWriter func(clickhouse.Conn) core.Writer[T],
+	newWriter func(clickhouse.Conn) *core.ClickHouseWriter[T],
 	newRowFn func() T,
 ) func(signalWireInput) (Module, func(context.Context)) {
 	return func(in signalWireInput) (Module, func(context.Context)) {

@@ -8,7 +8,7 @@ proto:
 	gofmt -w $(patsubst %.proto,%.pb.go,$(PROTO_FILES))
 
 build:
-	go build -v ./cmd/ingest
+	go build -v -o bin/ingest ./cmd/ingest
 
 run:
 	go run ./cmd/ingest

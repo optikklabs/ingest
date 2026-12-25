@@ -12,11 +12,11 @@ import (
 
 type Handler struct {
 	logspb.UnimplementedLogsServiceServer
-	producer *core.Producer[*schema.Row]
+	producer core.Publisher[*schema.Row]
 	stats    ingestionstats.Recorder
 }
 
-func NewHandler(p *core.Producer[*schema.Row], stats ingestionstats.Recorder) *Handler {
+func NewHandler(p core.Publisher[*schema.Row], stats ingestionstats.Recorder) *Handler {
 	return &Handler{
 		producer: p,
 		stats:    stats,

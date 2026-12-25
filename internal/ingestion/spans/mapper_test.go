@@ -9,8 +9,8 @@ import (
 	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
 	trace "go.opentelemetry.io/proto/otlp/trace/v1"
 
-	"github.com/optikklabs/ingest/internal/infra/fingerprint"
-	"github.com/optikklabs/ingest/internal/infra/otlp"
+	"github.com/optikklabs/ingest/internal/shared/fingerprint"
+	"github.com/optikklabs/ingest/internal/shared/otlp"
 )
 
 // referenceMergeAndCapAttrs is the pre-optimization per-span merge, kept as

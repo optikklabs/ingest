@@ -4,9 +4,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/optikklabs/ingest/internal/infra/otlp"
 	"github.com/optikklabs/ingest/internal/ingestion/llmscores/schema"
 	spansschema "github.com/optikklabs/ingest/internal/ingestion/spans/schema"
+	"github.com/optikklabs/ingest/internal/shared/otlp"
 )
 
 const (

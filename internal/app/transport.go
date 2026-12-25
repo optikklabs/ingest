@@ -16,7 +16,7 @@ import (
 	_ "google.golang.org/grpc/encoding/gzip" // registers the gzip codec so OTLP clients may compress
 	"google.golang.org/grpc/keepalive"
 
-	"github.com/optikklabs/ingest/internal/auth"
+	"github.com/optikklabs/ingest/internal/infra/auth"
 )
 
 func (a *App) addHTTPServerActor(ctx context.Context, g *run.Group) {

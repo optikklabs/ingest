@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/optikklabs/ingest/internal/infra/otlp"
+	"github.com/optikklabs/ingest/internal/shared/otlp"
 )
 
 const maxGenAIContentBytes = 16 * 1024

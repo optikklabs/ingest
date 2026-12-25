@@ -12,20 +12,29 @@ but never changes them.
 
 ## Layout
 
-- `cmd/ingest` — `main`: config, signals, `app.New(cfg).Start(ctx)`.
-- `internal/app` — wiring: infra, transports (OTLP gRPC/HTTP, health,
-  metrics), Kafka topic reconciliation, consumers, lifecycle.
-- `internal/auth`, `internal/authrepo` — API-key → tenant resolution with a
-  bounded cache, used by both transports.
-- `internal/ingestion/<signal>` — one package per signal (spans, logs,
-  metrics, metricseries, llmscores, ingestionstats). Each holds `handler.go`
-  (OTLP request → rows), `mapper.go` (OTLP → row proto), `mapping.go` (row →
-  ClickHouse columns), `module.go`, and `schema/` with the row `.proto` and
-  generated code (`make proto`; never edit `*.pb.go`).
+- `cmd/ingest` — `main`: config, logger, signals, `app.New(cfg).Start(ctx)`.
+- `internal/app` — wiring: infra, `manifest.go` (signal/topic/consumer wiring),
+  `registry.go` (module interfaces), transports (OTLP gRPC/HTTP, health,
+  metrics), lifecycle.
+- `internal/config` — YAML/env configuration structs.
 - `internal/ingestion/core` — the shared produce → consume → batch insert
   machinery and the DLQ. Signal packages plug into it; they never talk to
   Kafka or ClickHouse directly.
-- `internal/infra` — Kafka, database, fingerprinting, OTLP helpers, metrics.
+- `internal/ingestion/<signal>` — one package per signal (`spans`, `logs`,
+  `metrics`, `metricseries`, `llmscores`, `ingestionstats`). Intake signals
+  hold `handler.go` (accepting `core.Publisher[T]`), `mapper.go`, `mapping.go`
+  (exposing `NewClickHouseWriter` returning `*core.ClickHouseWriter[T]`), and
+  `schema/` with the row `.proto` and generated code (`make proto`; never edit
+  `*.pb.go`). Consumer-only signals omit `handler.go` and `mapper.go`. Wiring
+  lives centrally in `internal/app/manifest.go`.
+- `internal/infra` — external clients and transports: `auth`, `authrepo`
+  (API-key → tenant resolution with bounded cache), `database`, `kafka`,
+  `metrics`, `otlphttp`.
+- `internal/shared` — pure leaf-level helpers: `fingerprint`, `otlp`,
+  `timebucket`.
+- Package boundaries are reviewed manually: signal packages never import
+  `infra/kafka` or `infra/database`; `shared` stays leaf-level; `infra` never
+  imports `ingestion` or `app`.
 
 ## Pipeline Rules
 
@@ -43,17 +52,19 @@ but never changes them.
 - Schema changes edit the numbered DDL in place (no migrations; nothing
   runs in production yet) and keep `mapping.go` and the row `.proto` in step.
 
-## Go Standards
+## Go Standards & Tooling
 
 These follow Effective Go, Go Code Review Comments and the bug-preventing
 parts of the Uber Go style guide. `.golangci.yml` enforces most of them;
-CI runs `go mod tidy -diff`, `go vet`, golangci-lint, `go test -race` and
-govulncheck.
+CI runs `go mod tidy -diff`, `go vet`, golangci-lint, `go test -race`, and
+`go build -o bin/ingest ./cmd/ingest`. Vulnerability scanning runs in the
+separate `vulncheck.yml` workflow.
 
 ### Tooling
 
 - `make fmt` (gofmt + goimports, imports grouped stdlib / third-party /
-  `github.com/optikklabs`), `make lint`, `make test`, `make vulncheck`.
+  `github.com/optikklabs`), `make lint`, `make test`, `make build`,
+  `make vulncheck`.
 - Fix lint findings; do not suppress them. A `//nolint` must name the
   linter and give the reason (`//nolint:nilnil // a nil cursor is the first
   page`); nolintlint rejects anything vaguer.
@@ -102,7 +113,7 @@ govulncheck.
 - A comment explains why, not what. Document an exported symbol when its
   behaviour is not obvious from its name and signature.
 
-### Tests
+## Tests
 
 - Tests are table-driven where cases share a shape. Use the standard
   `testing` package, `t.Context()` and `t.TempDir()`.

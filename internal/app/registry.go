@@ -5,7 +5,7 @@ import (
 
 	"google.golang.org/grpc"
 
-	"github.com/optikklabs/ingest/internal/auth"
+	"github.com/optikklabs/ingest/internal/infra/auth"
 )
 
 type Module interface {

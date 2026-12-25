@@ -14,12 +14,12 @@ import (
 
 type Handler struct {
 	tracepb.UnimplementedTraceServiceServer
-	producer        *core.Producer[*schema.Row]
+	producer        core.Publisher[*schema.Row]
 	scoresPublisher *core.AsyncPublisher[*llmscoresschema.ScoreRow]
 	stats           ingestionstats.Recorder
 }
 
-func NewHandler(p *core.Producer[*schema.Row], sp *core.AsyncPublisher[*llmscoresschema.ScoreRow], stats ingestionstats.Recorder) *Handler {
+func NewHandler(p core.Publisher[*schema.Row], sp *core.AsyncPublisher[*llmscoresschema.ScoreRow], stats ingestionstats.Recorder) *Handler {
 	return &Handler{
 		producer:        p,
 		scoresPublisher: sp,

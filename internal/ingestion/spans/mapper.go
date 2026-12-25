@@ -8,11 +8,11 @@ import (
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	trace "go.opentelemetry.io/proto/otlp/trace/v1"
 
-	"github.com/optikklabs/ingest/internal/infra/fingerprint"
 	obsmetrics "github.com/optikklabs/ingest/internal/infra/metrics"
-	"github.com/optikklabs/ingest/internal/infra/otlp"
 	"github.com/optikklabs/ingest/internal/ingestion/ingestionstats"
 	"github.com/optikklabs/ingest/internal/ingestion/spans/schema"
+	"github.com/optikklabs/ingest/internal/shared/fingerprint"
+	"github.com/optikklabs/ingest/internal/shared/otlp"
 )
 
 const maxSpanAttributes = 128

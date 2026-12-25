@@ -17,7 +17,7 @@ var chColumns = []string{
 	"value", "string_value", "comment", "evaluator_id",
 }
 
-func NewClickHouseWriter(ch clickhouse.Conn) core.Writer[*schema.ScoreRow] {
+func NewClickHouseWriter(ch clickhouse.Conn) *core.ClickHouseWriter[*schema.ScoreRow] {
 	return core.NewClickHouseWriter(ch, chTable, chColumns, rowValues)
 }
 
