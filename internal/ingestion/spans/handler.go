@@ -30,8 +30,7 @@ func NewHandler(p core.Publisher[*schema.Row], sp *core.AsyncPublisher[*llmscore
 func (h *Handler) Export(ctx context.Context, req *tracepb.ExportTraceServiceRequest) (*tracepb.ExportTraceServiceResponse, error) {
 	rows, usage, tenantID, err := core.ExportOTLP(ctx, "spans",
 		func(tenantID int64) ([]*schema.Row, []ingestionstats.ResourceUsage, error) {
-			rows, usage := mapRequest(tenantID, req)
-			return rows, usage, nil
+			return mapRequest(tenantID, req)
 		},
 		h.producer.Publish,
 	)

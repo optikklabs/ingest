@@ -74,7 +74,10 @@ func benchRequest(spans int) *tracepb.ExportTraceServiceRequest {
 
 func TestMapRequestSharesResourceBase(t *testing.T) {
 	req := benchRequest(8)
-	rows, usage := mapRequest(1, req)
+	rows, usage, err := mapRequest(1, req)
+	if err != nil {
+		t.Fatalf("mapRequest: %v", err)
+	}
 	if len(rows) != 8 {
 		t.Fatalf("rows = %d, want 8", len(rows))
 	}
@@ -109,9 +112,9 @@ func BenchmarkMapRequest(b *testing.B) {
 	req := benchRequest(200)
 	b.ReportAllocs()
 	for b.Loop() {
-		rows, _ := mapRequest(1, req)
-		if len(rows) != 200 {
-			b.Fatal("unexpected row count")
+		rows, _, err := mapRequest(1, req)
+		if err != nil || len(rows) != 200 {
+			b.Fatalf("unexpected result: len=%d err=%v", len(rows), err)
 		}
 	}
 }
@@ -151,12 +154,26 @@ func TestBuildSpanRowReadsBothDBConventions(t *testing.T) {
 		"legacy": {strAttr("db.system", "postgresql"), strAttr("db.name", "shop"), strAttr("db.statement", "SELECT 1")},
 		"stable": {strAttr("db.system.name", "postgresql"), strAttr("db.namespace", "shop"), strAttr("db.query.text", "SELECT 1")},
 	} {
-		row := buildSpanRow(1, map[string]string{}, fingerprint.ResourceDimensions{}, &trace.Span{Attributes: attrs})
+		row, err := buildSpanRow(1, map[string]string{}, fingerprint.ResourceDimensions{}, &trace.Span{Attributes: attrs})
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", name, err)
+		}
 		if row.DbSystem != "postgresql" || row.DbName != "shop" || row.DbStatement != "SELECT 1" {
 			t.Errorf("%s: db columns = %q, %q, %q", name, row.DbSystem, row.DbName, row.DbStatement)
 		}
 		if len(row.Attributes) != 0 {
 			t.Errorf("%s: promoted db keys left in attributes: %v", name, row.Attributes)
 		}
+	}
+}
+
+func TestBuildSpanRowRejectsNegativeDuration(t *testing.T) {
+	_, err := buildSpanRow(1, map[string]string{}, fingerprint.ResourceDimensions{}, &trace.Span{
+		Name:              "bad",
+		StartTimeUnixNano: 200,
+		EndTimeUnixNano:   100,
+	})
+	if err == nil {
+		t.Fatal("expected error for span with end_time_unix_nano < start_time_unix_nano")
 	}
 }

@@ -5,6 +5,10 @@ import (
 	"math/rand"
 	"strconv"
 	"testing"
+
+	logv1 "go.opentelemetry.io/proto/otlp/logs/v1"
+
+	"github.com/optikklabs/ingest/internal/shared/fingerprint"
 )
 
 // referenceComputeLogID is the pre-optimization implementation, kept verbatim
@@ -78,5 +82,12 @@ func BenchmarkComputeLogID(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		_ = computeLogID("4bf92f3577b34da6a3ce929d0e0e4736", 1721900000123456789, "GET /api/v1/cart 200")
+	}
+}
+
+func TestBuildLogRowRejectsMissingTimestamps(t *testing.T) {
+	_, err := buildLogRow(1, map[string]string{}, fingerprint.ResourceDimensions{}, "scope", "1.0", &logv1.LogRecord{})
+	if err == nil {
+		t.Fatal("expected error when both time_unix_nano and observed_time_unix_nano are missing")
 	}
 }

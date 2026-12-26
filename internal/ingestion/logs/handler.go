@@ -26,8 +26,7 @@ func NewHandler(p core.Publisher[*schema.Row], stats ingestionstats.Recorder) *H
 func (h *Handler) Export(ctx context.Context, req *logspb.ExportLogsServiceRequest) (*logspb.ExportLogsServiceResponse, error) {
 	_, usage, tenantID, err := core.ExportOTLP(ctx, "logs",
 		func(tenantID int64) ([]*schema.Row, []ingestionstats.ResourceUsage, error) {
-			rows, usage := mapRequest(tenantID, req)
-			return rows, usage, nil
+			return mapRequest(tenantID, req)
 		},
 		h.producer.Publish,
 	)

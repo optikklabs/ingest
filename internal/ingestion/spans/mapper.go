@@ -1,6 +1,7 @@
 package spans
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 
@@ -17,7 +18,7 @@ import (
 
 const maxSpanAttributes = 128
 
-func mapRequest(tenantID int64, req *tracepb.ExportTraceServiceRequest) ([]*schema.Row, []ingestionstats.ResourceUsage) {
+func mapRequest(tenantID int64, req *tracepb.ExportTraceServiceRequest) ([]*schema.Row, []ingestionstats.ResourceUsage, error) {
 	spanCount := 0
 	for _, rs := range req.GetResourceSpans() {
 		for _, ss := range rs.GetScopeSpans() {
@@ -25,7 +26,7 @@ func mapRequest(tenantID int64, req *tracepb.ExportTraceServiceRequest) ([]*sche
 		}
 	}
 	if spanCount == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	rows := make([]*schema.Row, 0, spanCount)
 	usage := make([]ingestionstats.ResourceUsage, 0, len(req.GetResourceSpans()))
@@ -41,14 +42,18 @@ func mapRequest(tenantID int64, req *tracepb.ExportTraceServiceRequest) ([]*sche
 		before := len(rows)
 		for _, ss := range rs.GetScopeSpans() {
 			for _, s := range ss.GetSpans() {
-				rows = append(rows, buildSpanRow(tenantID, baseAttrs, dims, s))
+				row, err := buildSpanRow(tenantID, baseAttrs, dims, s)
+				if err != nil {
+					return nil, nil, err
+				}
+				rows = append(rows, row)
 			}
 		}
 		if n := len(rows) - before; n > 0 {
 			usage = append(usage, ingestionstats.ResourceUsage{Service: dims.Service, Environment: dims.Environment, Records: uint64(n)})
 		}
 	}
-	return rows, usage
+	return rows, usage, nil
 }
 
 // resourceBaseAttrs filters promoted keys and caps once per ResourceSpans,
@@ -66,7 +71,7 @@ func resourceBaseAttrs(resMap map[string]string) map[string]string {
 	return base
 }
 
-func buildSpanRow(tenantID int64, baseAttrs map[string]string, dims fingerprint.ResourceDimensions, s *trace.Span) *schema.Row {
+func buildSpanRow(tenantID int64, baseAttrs map[string]string, dims fingerprint.ResourceDimensions, s *trace.Span) (*schema.Row, error) {
 	timestampNs := s.GetStartTimeUnixNano()
 
 	statusMsg := ""
@@ -77,7 +82,10 @@ func buildSpanRow(tenantID int64, baseAttrs map[string]string, dims fingerprint.
 	}
 
 	spanMap := otlp.AttrsToMap(s.GetAttributes())
-	dur := spanDuration(s)
+	dur, err := spanDuration(s)
+	if err != nil {
+		return nil, err
+	}
 	normalizeMessagingAttrs(spanMap)
 	gen := extractGenAI(spanMap, dur, dims.Version)
 	merged := mergeAndCapAttrs(baseAttrs, spanMap, gen.Present)
@@ -142,7 +150,7 @@ func buildSpanRow(tenantID int64, baseAttrs map[string]string, dims fingerprint.
 		LlmPromptName:       gen.PromptName,
 		LlmPromptVersion:    gen.PromptVersion,
 		GenAiSpanKind:       gen.SpanKind,
-	}
+	}, nil
 }
 
 // mergeAndCapAttrs merges span attrs over the precomputed resource base.
@@ -214,11 +222,12 @@ func normalizeMessagingAttrs(spanMap map[string]string) {
 	}
 }
 
-func spanDuration(s *trace.Span) uint64 {
-	if s.EndTimeUnixNano > s.StartTimeUnixNano {
-		return s.EndTimeUnixNano - s.StartTimeUnixNano
+func spanDuration(s *trace.Span) (uint64, error) {
+	if s.EndTimeUnixNano < s.StartTimeUnixNano {
+		return 0, fmt.Errorf("span %q: end_time_unix_nano (%d) is before start_time_unix_nano (%d)",
+			s.GetName(), s.EndTimeUnixNano, s.StartTimeUnixNano)
 	}
-	return 0
+	return s.EndTimeUnixNano - s.StartTimeUnixNano, nil
 }
 
 func serializeEvents(events []*trace.Span_Event) []*schema.Row_SpanEvent {

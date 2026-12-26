@@ -1,13 +1,12 @@
 package logs
 
 import (
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io"
-	"maps"
 	"strconv"
 	"strings"
-	"time"
 
 	logspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
@@ -26,8 +25,7 @@ const (
 	maxLogAttributes = 128
 )
 
-func mapRequest(tenantID int64, req *logspb.ExportLogsServiceRequest) ([]*schema.Row, []ingestionstats.ResourceUsage) {
-	nowNs := uint64(time.Now().UnixNano())
+func mapRequest(tenantID int64, req *logspb.ExportLogsServiceRequest) ([]*schema.Row, []ingestionstats.ResourceUsage, error) {
 	var rows []*schema.Row
 	usage := make([]ingestionstats.ResourceUsage, 0, len(req.GetResourceLogs()))
 	for _, rl := range req.GetResourceLogs() {
@@ -36,7 +34,8 @@ func mapRequest(tenantID int64, req *logspb.ExportLogsServiceRequest) ([]*schema
 			resAttrs = rl.Resource.Attributes
 		}
 
-		rc := newResourceContext(otlp.AttrsToMap(resAttrs))
+		res := otlp.AttrsToMap(resAttrs)
+		dims := fingerprint.ResolveResource(res)
 		before := len(rows)
 		for _, sl := range rl.GetScopeLogs() {
 			scopeName, scopeVersion := "", ""
@@ -45,72 +44,31 @@ func mapRequest(tenantID int64, req *logspb.ExportLogsServiceRequest) ([]*schema
 				scopeVersion = sl.GetScope().GetVersion()
 			}
 			for _, lr := range sl.GetLogRecords() {
-				rows = append(rows, buildLogRow(tenantID, rc, scopeName, scopeVersion, lr, nowNs))
+				row, err := buildLogRow(tenantID, res, dims, scopeName, scopeVersion, lr)
+				if err != nil {
+					return nil, nil, err
+				}
+				rows = append(rows, row)
 			}
 		}
 		if n := len(rows) - before; n > 0 {
-			usage = append(usage, ingestionstats.ResourceUsage{Service: rc.dims.Service, Environment: rc.dims.Environment, Records: uint64(n)})
+			usage = append(usage, ingestionstats.ResourceUsage{Service: dims.Service, Environment: dims.Environment, Records: uint64(n)})
 		}
 	}
-	return rows, usage
+	return rows, usage, nil
 }
 
-var resourceFallbackKeys = []string{"service.name", "host.name", "k8s.pod.name", "deployment.environment"}
-
-// resourceContext holds per-ResourceLogs state computed once instead of per
-// log record. res is shared read-only by rows that need no fallback patch;
-// rows are marshaled synchronously in this request and never mutated after.
-type resourceContext struct {
-	res     map[string]string
-	dims    fingerprint.ResourceDimensions
-	missing []string
-}
-
-func newResourceContext(res map[string]string) resourceContext {
-	var missing []string
-	for _, k := range resourceFallbackKeys {
-		if res[k] == "" {
-			missing = append(missing, k)
-		}
-	}
-	return resourceContext{res: res, dims: fingerprint.ResolveResource(res), missing: missing}
-}
-
-// resolveResource patches fallback keys from record attrs only when the
-// resource is genuinely missing them, copying the shared map at most once.
-func (rc resourceContext) resolveResource(attrs map[string]string) (map[string]string, fingerprint.ResourceDimensions) {
-	res := rc.res
-	patched := false
-	for _, k := range rc.missing {
-		v := attrs[k]
-		if v == "" {
-			continue
-		}
-		if !patched {
-			m := make(map[string]string, len(rc.res)+len(rc.missing))
-			maps.Copy(m, rc.res)
-			res = m
-			patched = true
-		}
-		res[k] = v
-	}
-	if !patched {
-		return rc.res, rc.dims
-	}
-	return res, fingerprint.ResolveResource(res)
-}
-
-func buildLogRow(tenantID int64, rc resourceContext, scopeName, scopeVersion string, lr *logv1.LogRecord, nowNs uint64) *schema.Row {
+func buildLogRow(tenantID int64, res map[string]string, dims fingerprint.ResourceDimensions, scopeName, scopeVersion string, lr *logv1.LogRecord) (*schema.Row, error) {
 	tsNs := lr.GetTimeUnixNano()
 	if tsNs == 0 {
 		tsNs = lr.GetObservedTimeUnixNano()
 	}
 	if tsNs == 0 {
-		tsNs = nowNs
+		return nil, errors.New("log record is missing both time_unix_nano and observed_time_unix_nano")
 	}
 	observedNs := lr.GetObservedTimeUnixNano()
 	if observedNs == 0 {
-		observedNs = nowNs
+		observedNs = tsNs
 	}
 	tsBucket := timebucket.BucketStart(int64(tsNs / nsPerSecond))
 
@@ -119,7 +77,6 @@ func buildLogRow(tenantID int64, rc resourceContext, scopeName, scopeVersion str
 		obsmetrics.MapperAttrsDropped.WithLabelValues("logs").Add(float64(dropped))
 	}
 	sevNum := uint32(lr.GetSeverityNumber())
-	res, dims := rc.resolveResource(attrStr)
 
 	traceID := otlp.BytesToHex(lr.GetTraceId())
 	body := otlp.AnyValueString(lr.GetBody())
@@ -148,7 +105,7 @@ func buildLogRow(tenantID int64, rc resourceContext, scopeName, scopeVersion str
 		Pod:                 dims.Pod,
 		Container:           dims.Container,
 		Environment:         dims.Environment,
-	}
+	}, nil
 }
 
 // computeLogID is a stable FNV-1a hash of (trace_id, timestamp, body).
