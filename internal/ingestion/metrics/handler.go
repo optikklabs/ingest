@@ -35,10 +35,13 @@ func NewHandler(mp core.Publisher[*schema.Row], sp core.Publisher[*seriesschema.
 func (h *Handler) Export(ctx context.Context, req *metricspb.ExportMetricsServiceRequest) (*metricspb.ExportMetricsServiceResponse, error) {
 	var seriesRows []*seriesschema.SeriesRow
 	_, usage, tenantID, err := core.ExportOTLP(ctx, "metrics",
-		func(tenantID int64) ([]*schema.Row, []ingestionstats.ResourceUsage) {
-			rows, series, usage := mapRequest(tenantID, req)
+		func(tenantID int64) ([]*schema.Row, []ingestionstats.ResourceUsage, error) {
+			rows, series, usage, mapErr := mapRequest(tenantID, req)
+			if mapErr != nil {
+				return nil, nil, mapErr
+			}
 			seriesRows = series
-			return rows, usage
+			return rows, usage, nil
 		},
 		func(ctx context.Context, rows []*schema.Row) error { return h.publishPair(ctx, rows, seriesRows) },
 	)

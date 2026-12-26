@@ -77,8 +77,9 @@ func buildSpanRow(tenantID int64, baseAttrs map[string]string, dims fingerprint.
 	}
 
 	spanMap := otlp.AttrsToMap(s.GetAttributes())
+	dur := spanDuration(s)
 	normalizeMessagingAttrs(spanMap)
-	gen := extractGenAI(spanMap, spanDuration(s), dims.Version)
+	gen := extractGenAI(spanMap, dur, dims.Version)
 	merged := mergeAndCapAttrs(baseAttrs, spanMap, gen.Present)
 	exc := exceptionAttrs(spanMap, s.GetEvents())
 
@@ -100,7 +101,7 @@ func buildSpanRow(tenantID int64, baseAttrs map[string]string, dims fingerprint.
 		Flags:               s.GetFlags(),
 		Name:                s.GetName(),
 		Kind:                int32(s.GetKind()),
-		DurationNano:        spanDuration(s),
+		DurationNano:        dur,
 		HasError:            statusCode == trace.Status_STATUS_CODE_ERROR,
 		StatusCode:          int32(statusCode),
 		StatusMessage:       statusMsg,

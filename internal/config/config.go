@@ -58,6 +58,8 @@ func Load(path ...string) (Config, error) {
 	return cfg, nil
 }
 
+var allSignals = []string{"spans", "logs", "metrics", "metric_series", "ingestion_stats", "llm_scores"}
+
 func (c Config) Validate() error {
 	if c.MySQL.Password == "" {
 		return errors.New("mysql.password must not be empty")
@@ -73,6 +75,12 @@ func (c Config) Validate() error {
 	}
 	if c.Ingestion.StatsFlushIntervalSeconds <= 0 {
 		return errors.New("ingestion.stats_flush_interval_seconds must be positive")
+	}
+	for _, signal := range allSignals {
+		sc := c.IngestSignal(signal)
+		if sc.Partitions <= 0 || sc.Replicas <= 0 || sc.RetentionHours <= 0 {
+			return fmt.Errorf("ingestion.%s must set positive partitions, replicas, and retention_hours", signal)
+		}
 	}
 	return nil
 }
@@ -139,7 +147,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("otlp.grpc_max_concurrent_streams", 10000)
 	v.SetDefault("otlp.grpc_max_recv_msg_size", 16*1024*1024)
 
-	for _, signal := range []string{"spans", "logs", "metrics", "metric_series", "ingestion_stats", "llm_scores"} {
+	for _, signal := range allSignals {
 		def := SignalDefaults(signal)
 		prefix := "ingestion." + signal + "."
 		v.SetDefault(prefix+"partitions", def.Partitions)

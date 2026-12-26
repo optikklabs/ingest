@@ -45,6 +45,10 @@ ingestion:
     partitions: 32
     replicas: 1
     retention_hours: 24
+  llm_scores:
+    partitions: 8
+    replicas: 1
+    retention_hours: 24
   side_publish:
     queue_size: 4096
     workers: 2
@@ -52,6 +56,7 @@ ingestion:
   series_dedup_size: 500000
   api_key_cache_ttl_seconds: 30
   api_key_cache_size: 50000
+  stats_flush_interval_seconds: 15
 
 kafka:
   broker_list: "127.0.0.1:9092"

@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"fmt"
 	"math"
 	"strings"
 
@@ -27,6 +28,7 @@ type rowHeader struct {
 var hostResourceAttrKeys = map[string]struct{}{
 	"k8s.node.name":    {},
 	"k8s.cluster.name": {},
+	"aws.region":       {},
 }
 
 func hostResourceAttrs(resMap map[string]string) map[string]string {
@@ -49,7 +51,7 @@ func hostResourceAttrs(resMap map[string]string) map[string]string {
 	return out
 }
 
-func mapRequest(tenantID int64, req *metricspb.ExportMetricsServiceRequest) ([]*schema.Row, []*seriesschema.SeriesRow, []ingestionstats.ResourceUsage) {
+func mapRequest(tenantID int64, req *metricspb.ExportMetricsServiceRequest) ([]*schema.Row, []*seriesschema.SeriesRow, []ingestionstats.ResourceUsage, error) {
 	acc := &rowAccumulator{seen: make(map[uint64]struct{})}
 	usage := make([]ingestionstats.ResourceUsage, 0, len(req.GetResourceMetrics()))
 	for _, rm := range req.GetResourceMetrics() {
@@ -67,14 +69,16 @@ func mapRequest(tenantID int64, req *metricspb.ExportMetricsServiceRequest) ([]*
 		before := len(acc.rows)
 		for _, sm := range rm.GetScopeMetrics() {
 			for _, m := range sm.GetMetrics() {
-				appendMetric(acc, hdr, m)
+				if err := appendMetric(acc, hdr, m); err != nil {
+					return nil, nil, nil, err
+				}
 			}
 		}
 		if n := len(acc.rows) - before; n > 0 {
 			usage = append(usage, ingestionstats.ResourceUsage{Service: hdr.resource.Service, Environment: hdr.resource.Environment, Records: uint64(n)})
 		}
 	}
-	return acc.rows, acc.series, usage
+	return acc.rows, acc.series, usage, nil
 }
 
 type rowAccumulator struct {
@@ -96,16 +100,20 @@ func (a *rowAccumulator) add(row *schema.Row, series *seriesschema.SeriesRow) {
 	a.series = append(a.series, series)
 }
 
-func appendMetric(acc *rowAccumulator, hdr rowHeader, m *metricsdatapb.Metric) {
+func appendMetric(acc *rowAccumulator, hdr rowHeader, m *metricsdatapb.Metric) error {
 	switch data := m.Data.(type) {
 	case *metricsdatapb.Metric_Gauge:
 		for _, dp := range data.Gauge.GetDataPoints() {
-			acc.add(gaugeRow(hdr, m, dp))
+			if err := acc.addNumber(hdr, m, "Gauge", "Unspecified", false, dp); err != nil {
+				return err
+			}
 		}
 	case *metricsdatapb.Metric_Sum:
 		temp := temporalityString(data.Sum.GetAggregationTemporality())
 		for _, dp := range data.Sum.GetDataPoints() {
-			acc.add(sumRow(hdr, m, temp, data.Sum.GetIsMonotonic(), dp))
+			if err := acc.addNumber(hdr, m, "Sum", temp, data.Sum.GetIsMonotonic(), dp); err != nil {
+				return err
+			}
 		}
 	case *metricsdatapb.Metric_Histogram:
 		temp := temporalityString(data.Histogram.GetAggregationTemporality())
@@ -115,7 +123,11 @@ func appendMetric(acc *rowAccumulator, hdr rowHeader, m *metricsdatapb.Metric) {
 	case *metricsdatapb.Metric_ExponentialHistogram:
 		temp := temporalityString(data.ExponentialHistogram.GetAggregationTemporality())
 		for _, dp := range data.ExponentialHistogram.GetDataPoints() {
-			acc.add(expHistogramRow(hdr, m, temp, dp))
+			row, series, err := expHistogramRow(hdr, m, temp, dp)
+			if err != nil {
+				return err
+			}
+			acc.add(row, series)
 		}
 	case *metricsdatapb.Metric_Summary:
 		for _, dp := range data.Summary.GetDataPoints() {
@@ -123,19 +135,18 @@ func appendMetric(acc *rowAccumulator, hdr rowHeader, m *metricsdatapb.Metric) {
 		}
 	default:
 		obsmetrics.MapperUnsupportedType.WithLabelValues("metrics").Inc()
+		return fmt.Errorf("metric %q: unsupported data type %T", m.GetName(), m.Data)
 	}
+	return nil
 }
 
-func gaugeRow(hdr rowHeader, m *metricsdatapb.Metric, dp *metricsdatapb.NumberDataPoint) (*schema.Row, *seriesschema.SeriesRow) {
-	tsNs := int64(dp.GetTimeUnixNano())
-	attrs := otlp.AttrsToMap(dp.GetAttributes())
-	return scalarRow(hdr, m, m.GetName(), "Gauge", "Unspecified", false, tsNs, attrs, numberValue(dp))
-}
-
-func sumRow(hdr rowHeader, m *metricsdatapb.Metric, temporality string, isMono bool, dp *metricsdatapb.NumberDataPoint) (*schema.Row, *seriesschema.SeriesRow) {
-	tsNs := int64(dp.GetTimeUnixNano())
-	attrs := otlp.AttrsToMap(dp.GetAttributes())
-	return scalarRow(hdr, m, m.GetName(), "Sum", temporality, isMono, tsNs, attrs, numberValue(dp))
+func (a *rowAccumulator) addNumber(hdr rowHeader, m *metricsdatapb.Metric, metricType, temporality string, isMono bool, dp *metricsdatapb.NumberDataPoint) error {
+	val, err := numberValue(m.GetName(), dp)
+	if err != nil {
+		return err
+	}
+	a.add(scalarRow(hdr, m, m.GetName(), metricType, temporality, isMono, int64(dp.GetTimeUnixNano()), otlp.AttrsToMap(dp.GetAttributes()), val))
+	return nil
 }
 
 func histogramRow(hdr rowHeader, m *metricsdatapb.Metric, temporality string, dp *metricsdatapb.HistogramDataPoint) (*schema.Row, *seriesschema.SeriesRow) {
@@ -151,7 +162,11 @@ func histogramRow(hdr rowHeader, m *metricsdatapb.Metric, temporality string, dp
 	return row, series
 }
 
-func expHistogramRow(hdr rowHeader, m *metricsdatapb.Metric, temporality string, dp *metricsdatapb.ExponentialHistogramDataPoint) (*schema.Row, *seriesschema.SeriesRow) {
+func expHistogramRow(hdr rowHeader, m *metricsdatapb.Metric, temporality string, dp *metricsdatapb.ExponentialHistogramDataPoint) (*schema.Row, *seriesschema.SeriesRow, error) {
+	bounds, counts, err := expBucketsToExplicit(m.GetName(), dp)
+	if err != nil {
+		return nil, nil, err
+	}
 	tsNs := int64(dp.GetTimeUnixNano())
 	attrs := otlp.AttrsToMap(dp.GetAttributes())
 	row, series := scalarRow(hdr, m, m.GetName(), "ExponentialHistogram", temporality, false, tsNs, attrs, 0)
@@ -159,14 +174,17 @@ func expHistogramRow(hdr rowHeader, m *metricsdatapb.Metric, temporality string,
 		row.HistSum = *dp.Sum
 	}
 	row.HistCount = dp.GetCount()
-	row.HistBuckets, row.HistCounts = expBucketsToExplicit(dp)
-	return row, series
+	row.HistBuckets, row.HistCounts = bounds, counts
+	return row, series, nil
 }
 
-func expBucketsToExplicit(dp *metricsdatapb.ExponentialHistogramDataPoint) ([]float64, []uint64) {
+func expBucketsToExplicit(metricName string, dp *metricsdatapb.ExponentialHistogramDataPoint) ([]float64, []uint64, error) {
+	if len(dp.GetNegative().GetBucketCounts()) > 0 {
+		return nil, nil, fmt.Errorf("metric %q: negative exponential histogram buckets are not supported", metricName)
+	}
 	counts := dp.GetPositive().GetBucketCounts()
 	if len(counts) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	base := math.Pow(2, math.Pow(2, float64(-dp.GetScale())))
 	offset := int(dp.GetPositive().GetOffset())
@@ -180,7 +198,7 @@ func expBucketsToExplicit(dp *metricsdatapb.ExponentialHistogramDataPoint) ([]fl
 		out = append(out, c)
 	}
 	out = append(out, 0)
-	return bounds, out
+	return bounds, out, nil
 }
 
 func summaryRow(hdr rowHeader, m *metricsdatapb.Metric, dp *metricsdatapb.SummaryDataPoint) (*schema.Row, *seriesschema.SeriesRow) {
@@ -269,12 +287,13 @@ func temporalityString(t metricsdatapb.AggregationTemporality) string {
 	}
 }
 
-func numberValue(dp *metricsdatapb.NumberDataPoint) float64 {
+func numberValue(metricName string, dp *metricsdatapb.NumberDataPoint) (float64, error) {
 	switch v := dp.Value.(type) {
 	case *metricsdatapb.NumberDataPoint_AsDouble:
-		return v.AsDouble
+		return v.AsDouble, nil
 	case *metricsdatapb.NumberDataPoint_AsInt:
-		return float64(v.AsInt)
+		return float64(v.AsInt), nil
+	default:
+		return 0, fmt.Errorf("metric %q: number datapoint is missing a value", metricName)
 	}
-	return 0
 }

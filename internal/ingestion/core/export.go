@@ -23,7 +23,7 @@ import (
 func ExportOTLP[T Row, U any](
 	ctx context.Context,
 	signal string,
-	mapRows func(tenantID int64) ([]T, U),
+	mapRows func(tenantID int64) ([]T, U, error),
 	publish func(ctx context.Context, rows []T) error,
 ) (rows []T, usage U, tenantID int64, err error) {
 	tenantID, ok := auth.TenantIDFromContext(ctx)
@@ -32,8 +32,11 @@ func ExportOTLP[T Row, U any](
 	}
 
 	mapStart := time.Now()
-	rows, usage = mapRows(tenantID)
+	rows, usage, err = mapRows(tenantID)
 	metrics.MapperDuration.WithLabelValues(signal).Observe(time.Since(mapStart).Seconds())
+	if err != nil {
+		return nil, usage, tenantID, status.Error(codes.InvalidArgument, err.Error())
+	}
 	metrics.MapperRowsPerRequest.WithLabelValues(signal).Observe(float64(len(rows)))
 	if len(rows) == 0 {
 		return rows, usage, tenantID, nil
