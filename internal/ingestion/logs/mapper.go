@@ -67,6 +67,9 @@ func buildLogRow(tenantID int64, res map[string]string, dims fingerprint.Resourc
 	if observedNs == 0 {
 		observedNs = tsNs
 	}
+	if !otlp.ValidTimestamp(tsNs) || !otlp.ValidTimestamp(observedNs) {
+		return nil, errors.New("log timestamps must be positive signed Unix nanoseconds")
+	}
 	tsBucket := timebucket.BucketStart(int64(tsNs / nsPerSecond))
 
 	attrStr, attrNum, attrBool, dropped := otlp.TypedAttrs(lr.GetAttributes(), maxLogAttributes)
@@ -75,6 +78,9 @@ func buildLogRow(tenantID int64, res map[string]string, dims fingerprint.Resourc
 	}
 	sevNum := uint32(lr.GetSeverityNumber())
 
+	if !otlp.ValidOptionalID(lr.TraceId, 16) || !otlp.ValidOptionalID(lr.SpanId, 8) {
+		return nil, errors.New("invalid log trace or span ID")
+	}
 	traceID := otlp.BytesToHex(lr.GetTraceId())
 	body := otlp.AnyValueString(lr.GetBody())
 	// Assign once before Kafka so redelivery retains identity, even for identical messages.

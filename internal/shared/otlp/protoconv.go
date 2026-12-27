@@ -85,3 +85,17 @@ func BytesToHex(b []byte) string {
 	}
 	return ""
 }
+
+func ValidID(id []byte, size int) bool {
+	if len(id) != size {
+		return false
+	}
+	for _, v := range id {
+		if v != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func ValidOptionalID(id []byte, size int) bool { return len(id) == 0 || ValidID(id, size) }

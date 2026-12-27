@@ -108,3 +108,37 @@ func TestRetryAfterMetadataFailure(t *testing.T) {
 		t.Fatal(err, data.count, meta.count)
 	}
 }
+
+func TestInvalidMetricTimestampsRejectBatch(t *testing.T) {
+	for _, ns := range []uint64{0, 1 << 63} {
+		for _, metric := range []*metricsdatapb.Metric{
+			{Data: &metricsdatapb.Metric_Gauge{Gauge: &metricsdatapb.Gauge{DataPoints: []*metricsdatapb.NumberDataPoint{{TimeUnixNano: 1, Value: &metricsdatapb.NumberDataPoint_AsInt{AsInt: 1}}, {TimeUnixNano: ns}}}}},
+			{Data: &metricsdatapb.Metric_Sum{Sum: &metricsdatapb.Sum{DataPoints: []*metricsdatapb.NumberDataPoint{{TimeUnixNano: 1, Value: &metricsdatapb.NumberDataPoint_AsInt{AsInt: 1}}, {TimeUnixNano: ns}}}}},
+			{Data: &metricsdatapb.Metric_Summary{Summary: &metricsdatapb.Summary{DataPoints: []*metricsdatapb.SummaryDataPoint{{TimeUnixNano: 1}, {TimeUnixNano: ns}}}}},
+			{Data: &metricsdatapb.Metric_Histogram{Histogram: &metricsdatapb.Histogram{DataPoints: []*metricsdatapb.HistogramDataPoint{{TimeUnixNano: 1}, {TimeUnixNano: ns}}}}},
+			{Data: &metricsdatapb.Metric_ExponentialHistogram{ExponentialHistogram: &metricsdatapb.ExponentialHistogram{DataPoints: []*metricsdatapb.ExponentialHistogramDataPoint{{TimeUnixNano: 1}, {TimeUnixNano: ns}}}}},
+		} {
+			rows, series, usage, err := mapRequest(1, &metricspb.ExportMetricsServiceRequest{ResourceMetrics: []*metricsdatapb.ResourceMetrics{{ScopeMetrics: []*metricsdatapb.ScopeMetrics{{Metrics: []*metricsdatapb.Metric{metric}}}}}})
+			if err == nil || !strings.Contains(err.Error(), "timestamp") || rows != nil || series != nil || usage != nil {
+				t.Fatalf("%T: %v", metric.Data, err)
+			}
+		}
+	}
+}
+
+func TestScopedSeriesAndMissingPoints(t *testing.T) {
+	day := uint64(24 * time.Hour)
+	scope := func(name string) *commonpb.InstrumentationScope { return &commonpb.InstrumentationScope{Name: name} }
+	point := func(ts uint64) *metricsdatapb.NumberDataPoint {
+		return &metricsdatapb.NumberDataPoint{TimeUnixNano: ts, Value: &metricsdatapb.NumberDataPoint_AsInt{AsInt: 2}}
+	}
+	metric := &metricsdatapb.Metric{Name: "x", Data: &metricsdatapb.Metric_Gauge{Gauge: &metricsdatapb.Gauge{DataPoints: []*metricsdatapb.NumberDataPoint{point(2 * day), point(day), {Flags: 1, TimeUnixNano: day}}}}}
+	scopes := []*metricsdatapb.ScopeMetrics{{Scope: scope("a"), Metrics: []*metricsdatapb.Metric{metric}}, {Scope: scope("b"), Metrics: []*metricsdatapb.Metric{metric}}}
+	rows, series, _, err := mapRequest(1, &metricspb.ExportMetricsServiceRequest{ResourceMetrics: []*metricsdatapb.ResourceMetrics{{ScopeMetrics: scopes}}})
+	if err != nil || len(rows) != 4 || len(series) != 4 || rows[0].Fingerprint == rows[2].Fingerprint {
+		t.Fatalf("%d %d %v", len(rows), len(series), err)
+	}
+	if validateBuckets(100, []float64{1}, []uint64{1, 1}) == nil || validateBuckets(2, []float64{1}, []uint64{1, 1}) != nil {
+		t.Fatal("histogram totals")
+	}
+}

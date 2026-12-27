@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -21,6 +22,7 @@ import (
 type rowHeader struct {
 	tenantID uint32
 	resMap   map[string]string
+	scope    map[string]string
 	resource fingerprint.ResourceDimensions
 
 	hostResAttrs map[string]string
@@ -69,6 +71,11 @@ func mapRequest(tenantID int64, req *metricspb.ExportMetricsServiceRequest) ([]*
 		}
 		before := len(acc.rows)
 		for _, sm := range rm.GetScopeMetrics() {
+			scope := sm.GetScope()
+			hdr.scope = map[string]string{"name": scope.GetName(), "version": scope.GetVersion(), "schema_url": sm.GetSchemaUrl()}
+			for k, v := range otlp.AttrsToMap(scope.GetAttributes()) {
+				hdr.scope["attribute."+k] = v
+			}
 			for _, m := range sm.GetMetrics() {
 				if err := appendMetric(acc, hdr, m); err != nil {
 					return nil, nil, nil, err
@@ -106,6 +113,12 @@ func appendMetric(acc *rowAccumulator, hdr rowHeader, m *metricsdatapb.Metric) e
 	switch data := m.Data.(type) {
 	case *metricsdatapb.Metric_Gauge:
 		for _, dp := range data.Gauge.GetDataPoints() {
+			if dp.GetFlags()&uint32(metricsdatapb.DataPointFlags_DATA_POINT_FLAGS_NO_RECORDED_VALUE_MASK) != 0 {
+				continue
+			}
+			if !otlp.ValidTimestamp(dp.GetTimeUnixNano()) {
+				return fmt.Errorf("metric %q: timestamp must be positive signed Unix nanoseconds", m.GetName())
+			}
 			if err := acc.addNumber(hdr, m, "Gauge", "Unspecified", false, dp); err != nil {
 				return err
 			}
@@ -113,6 +126,12 @@ func appendMetric(acc *rowAccumulator, hdr rowHeader, m *metricsdatapb.Metric) e
 	case *metricsdatapb.Metric_Sum:
 		temp := temporalityString(data.Sum.GetAggregationTemporality())
 		for _, dp := range data.Sum.GetDataPoints() {
+			if dp.GetFlags()&uint32(metricsdatapb.DataPointFlags_DATA_POINT_FLAGS_NO_RECORDED_VALUE_MASK) != 0 {
+				continue
+			}
+			if !otlp.ValidTimestamp(dp.GetTimeUnixNano()) {
+				return fmt.Errorf("metric %q: timestamp must be positive signed Unix nanoseconds", m.GetName())
+			}
 			if err := acc.addNumber(hdr, m, "Sum", temp, data.Sum.GetIsMonotonic(), dp); err != nil {
 				return err
 			}
@@ -120,11 +139,26 @@ func appendMetric(acc *rowAccumulator, hdr rowHeader, m *metricsdatapb.Metric) e
 	case *metricsdatapb.Metric_Histogram:
 		temp := temporalityString(data.Histogram.GetAggregationTemporality())
 		for _, dp := range data.Histogram.GetDataPoints() {
+			if dp.GetFlags()&uint32(metricsdatapb.DataPointFlags_DATA_POINT_FLAGS_NO_RECORDED_VALUE_MASK) != 0 {
+				continue
+			}
+			if !otlp.ValidTimestamp(dp.GetTimeUnixNano()) {
+				return fmt.Errorf("metric %q: timestamp must be positive signed Unix nanoseconds", m.GetName())
+			}
+			if err := validateBuckets(dp.GetCount(), dp.GetExplicitBounds(), dp.GetBucketCounts()); err != nil {
+				return fmt.Errorf("metric %q: %w", m.GetName(), err)
+			}
 			acc.add(histogramRow(hdr, m, temp, dp))
 		}
 	case *metricsdatapb.Metric_ExponentialHistogram:
 		temp := temporalityString(data.ExponentialHistogram.GetAggregationTemporality())
 		for _, dp := range data.ExponentialHistogram.GetDataPoints() {
+			if dp.GetFlags()&uint32(metricsdatapb.DataPointFlags_DATA_POINT_FLAGS_NO_RECORDED_VALUE_MASK) != 0 {
+				continue
+			}
+			if !otlp.ValidTimestamp(dp.GetTimeUnixNano()) {
+				return fmt.Errorf("metric %q: timestamp must be positive signed Unix nanoseconds", m.GetName())
+			}
 			row, series, err := expHistogramRow(hdr, m, temp, dp)
 			if err != nil {
 				return err
@@ -133,6 +167,12 @@ func appendMetric(acc *rowAccumulator, hdr rowHeader, m *metricsdatapb.Metric) e
 		}
 	case *metricsdatapb.Metric_Summary:
 		for _, dp := range data.Summary.GetDataPoints() {
+			if dp.GetFlags()&uint32(metricsdatapb.DataPointFlags_DATA_POINT_FLAGS_NO_RECORDED_VALUE_MASK) != 0 {
+				continue
+			}
+			if !otlp.ValidTimestamp(dp.GetTimeUnixNano()) {
+				return fmt.Errorf("metric %q: timestamp must be positive signed Unix nanoseconds", m.GetName())
+			}
 			acc.add(summaryRow(hdr, m, dp))
 		}
 	default:
@@ -180,6 +220,9 @@ func expHistogramRow(hdr rowHeader, m *metricsdatapb.Metric, temporality string,
 		row.HistSum = *dp.Sum
 	}
 	row.HistCount = dp.GetCount()
+	if err := validateBuckets(dp.GetCount(), bounds, counts); err != nil {
+		return nil, nil, fmt.Errorf("metric %q: %w", m.GetName(), err)
+	}
 	row.HistBuckets, row.HistCounts = bounds, counts
 	return row, series, nil
 }
@@ -233,7 +276,12 @@ func scalarRow(
 	value float64,
 ) (*schema.Row, *seriesschema.SeriesRow) {
 	normalizeAttrs(name, attrs)
-	fp := fingerprint.SeriesHash(name, temporality, hdr.resMap, attrs)
+	fp := fingerprint.SeriesHash(name, temporality, hdr.resMap, attrs, fingerprint.MetricDescriptor{Type: metricType, Unit: m.GetUnit(), Monotonic: isMonotonic, Scope: hdr.scope})
+	for k, v := range hdr.scope {
+		if v != "" {
+			attrs["otel.scope."+k] = v
+		}
+	}
 	cloudRegion := hdr.resMap["cloud.region"]
 	if cloudRegion == "" {
 		cloudRegion = hdr.resMap["aws.region"]
@@ -305,4 +353,30 @@ func numberValue(metricName string, dp *metricsdatapb.NumberDataPoint) (float64,
 	default:
 		return 0, fmt.Errorf("metric %q: number datapoint is missing a value", metricName)
 	}
+}
+
+func validateBuckets(count uint64, bounds []float64, counts []uint64) error {
+	if len(counts) == 0 && len(bounds) == 0 {
+		return nil
+	}
+	if len(counts) != len(bounds)+1 {
+		return errors.New("invalid bucket shape")
+	}
+	prev := math.Inf(-1)
+	for _, b := range bounds {
+		if math.IsNaN(b) || math.IsInf(b, 0) || b <= prev {
+			return errors.New("invalid bucket bounds")
+		}
+		prev = b
+	}
+	for _, n := range counts {
+		if n > count {
+			return errors.New("bucket counts exceed total")
+		}
+		count -= n
+	}
+	if count != 0 {
+		return errors.New("bucket counts below total")
+	}
+	return nil
 }

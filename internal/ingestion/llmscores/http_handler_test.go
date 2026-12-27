@@ -41,3 +41,32 @@ func TestHTTPHandler(t *testing.T) {
 		t.Fatalf("bad request status = %d, want 400", badRec.Code)
 	}
 }
+
+func TestHumanScoreValidation(t *testing.T) {
+	for _, tc := range []struct {
+		fields string
+		valid  bool
+	}{
+		{`"dataType":"numeric"`, false},
+		{`"dataType":"numeric","value":null`, false},
+		{`"dataType":"boolean","value":2`, false},
+		{`"dataType":"categorical","stringValue":" "`, false},
+		{`"dataType":"categorical","stringValue":"x","value":0`, false},
+		{`"dataType":"numeric","value":0`, true},
+		{`"dataType":"boolean","value":0`, true},
+		{`"dataType":"categorical","stringValue":"ok"`, true},
+	} {
+		pub := new(stubScorePublisher)
+		body := `{"tenantId":7,"traceId":"test","name":" quality ",` + tc.fields + `}`
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", bytes.NewBufferString(body))
+		w := httptest.NewRecorder()
+		NewHTTPHandler(pub).ServeHTTP(w, r)
+		if tc.valid {
+			if w.Code != 202 || len(pub.rows) != 1 || pub.rows[0].Name != "quality" {
+				t.Fatal(body, w.Code, pub.rows)
+			}
+		} else if w.Code != 400 || len(pub.rows) != 0 {
+			t.Fatal(body, w.Code, pub.rows)
+		}
+	}
+}

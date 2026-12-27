@@ -1,7 +1,6 @@
 # ClickHouse schema
 
-Hand-applied, numbered DDL. Every statement is `IF NOT EXISTS` / additive, so
-the whole set is safe to re-apply:
+Apply the numbered DDL to an empty ClickHouse instance with Keeper, macros and the storage policies from docker-compose.yml. Use a new Compose project and empty volumes when definitions change. Reapplying `IF NOT EXISTS` skips existing objects and cannot update their types, sorting keys or materialized views. Preserve any development data you need before rebuilding.
 
 ```sh
 for f in db/*.sql; do clickhouse-client -mn < "$f"; done
@@ -33,3 +32,9 @@ the database.
 aggregates, database and Kafka RED, and the service-graph edges. There is no
 separate edge table — edges are the client-side rows
 (`kind_string IN ('CLIENT','PRODUCER')`, non-empty `peer_name`).
+
+## Accounting and metric retention
+
+Mount a writable persistent directory per ingest replica at `/app/.usage-spool` or set `OPTIKK_STATS_SPOOL`. Each flush stages usage increments before publishing. Restarting with the same directory replays unacknowledged batches. Monitor disk space and flush failures. The in-memory interval before a flush is still vulnerable to abrupt process loss.
+
+Raw metrics retain 32 days, moving to the main volume after three days. This covers the 31-day usage range plus counter lookback. Budget disk capacity for raw series before deployment. Scope name, version, schema URL and attributes use the reserved `otel.scope.` prefix.

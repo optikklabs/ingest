@@ -37,3 +37,17 @@ func TestBuildLogRowRejectsMissingTimestamps(t *testing.T) {
 		t.Fatal("expected error when both time_unix_nano and observed_time_unix_nano are missing")
 	}
 }
+
+func TestLogTimestampBounds(t *testing.T) {
+	for _, r := range []*logv1.LogRecord{{TimeUnixNano: 1 << 63}, {TimeUnixNano: 1, ObservedTimeUnixNano: 1 << 63}} {
+		if _, err := buildLogRow(1, nil, fingerprint.ResourceDimensions{}, "", "", r); err == nil {
+			t.Fatal(r)
+		}
+	}
+	for _, r := range []*logv1.LogRecord{{TimeUnixNano: 42}, {ObservedTimeUnixNano: 42}} {
+		row, err := buildLogRow(1, nil, fingerprint.ResourceDimensions{}, "", "", r)
+		if err != nil || row.TimestampNs != 42 || row.ObservedTimestampNs != 42 {
+			t.Fatal(row, err)
+		}
+	}
+}

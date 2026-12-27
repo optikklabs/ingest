@@ -12,7 +12,7 @@ import (
 const chStatsTable = "optikk.ingestion_stats"
 
 var chStatsColumns = []string{
-	"tenant_id", "bucket_hour", "signal", "service", "environment", "record_count", "byte_count",
+	"tenant_id", "bucket_hour", "signal", "service", "environment", "record_count", "byte_count", "increment_id",
 }
 
 func NewClickHouseWriter(ch clickhouse.Conn) *core.ClickHouseWriter[*schema.StatRow] {
@@ -27,4 +27,5 @@ func statRowValues(r *schema.StatRow, dst []any) {
 	dst[4] = r.GetEnvironment()
 	dst[5] = r.GetRecordCount()
 	dst[6] = r.GetByteCount()
+	dst[7] = r.GetIncrementId()
 }

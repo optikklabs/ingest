@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS optikk.metrics_1m_v2 (
     cloud_platform  SimpleAggregateFunction(any, LowCardinality(String)) CODEC(ZSTD(1)),
     k8s_node        SimpleAggregateFunction(any, LowCardinality(String)) CODEC(ZSTD(1)),
 
-    val_last    AggregateFunction(argMax, Float64, DateTime) CODEC(ZSTD(1)),
+    val_last    AggregateFunction(argMax, Float64, DateTime64(9)) CODEC(ZSTD(1)),
     val_min     SimpleAggregateFunction(min, Float64) CODEC(Gorilla, ZSTD(1)),
     val_max     SimpleAggregateFunction(max, Float64) CODEC(Gorilla, ZSTD(1)),
     val_sum     SimpleAggregateFunction(sum, Float64) CODEC(Gorilla, ZSTD(1)),
@@ -48,7 +48,7 @@ SELECT
     tenant_id,
     metric_name,
     fingerprint,
-    toStartOfMinute(timestamp) AS timestamp,
+    toStartOfMinute(sample.timestamp) AS timestamp,
     service,
     host,
     any(pod)             AS pod,
@@ -62,7 +62,7 @@ SELECT
     any(cloud_region)    AS cloud_region,
     any(cloud_platform)  AS cloud_platform,
     any(k8s_node)        AS k8s_node,
-    argMaxState(value, toDateTime(timestamp)) AS val_last,
+    argMaxState(value, sample.timestamp) AS val_last,
     min(value)     AS val_min,
     max(value)     AS val_max,
     sum(value)     AS val_sum,
@@ -73,7 +73,7 @@ SELECT
         if(length(hist_counts) = length(hist_buckets) + 1, arrayPushBack(hist_buckets, inf), emptyArrayFloat64()),
         if(length(hist_counts) = length(hist_buckets) + 1, arrayCumSum(hist_counts), emptyArrayUInt64())
     ) AS latency_state
-FROM optikk.metrics
+FROM optikk.metrics AS sample
 GROUP BY tenant_id, metric_name, fingerprint, timestamp, service, host;
 
 CREATE TABLE IF NOT EXISTS optikk.metrics_5m_v2 (
@@ -97,7 +97,7 @@ CREATE TABLE IF NOT EXISTS optikk.metrics_5m_v2 (
     cloud_platform  SimpleAggregateFunction(any, LowCardinality(String)) CODEC(ZSTD(1)),
     k8s_node        SimpleAggregateFunction(any, LowCardinality(String)) CODEC(ZSTD(1)),
 
-    val_last    AggregateFunction(argMax, Float64, DateTime) CODEC(ZSTD(1)),
+    val_last    AggregateFunction(argMax, Float64, DateTime64(9)) CODEC(ZSTD(1)),
     val_min     SimpleAggregateFunction(min, Float64) CODEC(Gorilla, ZSTD(1)),
     val_max     SimpleAggregateFunction(max, Float64) CODEC(Gorilla, ZSTD(1)),
     val_sum     SimpleAggregateFunction(sum, Float64) CODEC(Gorilla, ZSTD(1)),
@@ -168,7 +168,7 @@ CREATE TABLE IF NOT EXISTS optikk.metrics_1h_v2 (
     cloud_platform  SimpleAggregateFunction(any, LowCardinality(String)) CODEC(ZSTD(1)),
     k8s_node        SimpleAggregateFunction(any, LowCardinality(String)) CODEC(ZSTD(1)),
 
-    val_last    AggregateFunction(argMax, Float64, DateTime) CODEC(ZSTD(1)),
+    val_last    AggregateFunction(argMax, Float64, DateTime64(9)) CODEC(ZSTD(1)),
     val_min     SimpleAggregateFunction(min, Float64) CODEC(Gorilla, ZSTD(1)),
     val_max     SimpleAggregateFunction(max, Float64) CODEC(Gorilla, ZSTD(1)),
     val_sum     SimpleAggregateFunction(sum, Float64) CODEC(Gorilla, ZSTD(1)),

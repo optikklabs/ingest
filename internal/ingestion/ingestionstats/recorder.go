@@ -2,8 +2,13 @@ package ingestionstats
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/json"
 	"log/slog"
-	"math/rand/v2"
+	jitter "math/rand/v2"
+	"os"
+
+	"strings"
 	"sync"
 	"time"
 
@@ -29,6 +34,8 @@ type statKey struct {
 }
 
 type HourlyRecorder struct {
+	spool         string
+	pending       []*schema.StatRow
 	pub           core.Publisher[*schema.StatRow]
 	flushInterval time.Duration
 	mu            sync.Mutex
@@ -42,7 +49,11 @@ type HourlyRecorder struct {
 const publishTimeout = 5 * time.Second
 
 func NewHourlyRecorder(pub core.Publisher[*schema.StatRow], flushInterval time.Duration) *HourlyRecorder {
-	r := &HourlyRecorder{pub: pub, flushInterval: flushInterval, rows: make(map[statKey]*schema.StatRow), done: make(chan struct{})}
+	spool := os.Getenv("OPTIKK_STATS_SPOOL")
+	if spool == "" {
+		spool = ".usage-spool"
+	}
+	r := &HourlyRecorder{spool: spool, pub: pub, flushInterval: flushInterval, rows: make(map[statKey]*schema.StatRow), done: make(chan struct{})}
 	r.wg.Go(r.run)
 	return r
 }
@@ -70,7 +81,7 @@ func (r *HourlyRecorder) Record(rows []*schema.StatRow) {
 func cloneRow(row *schema.StatRow) *schema.StatRow {
 	return &schema.StatRow{
 		TenantId:    row.GetTenantId(),
-		Fingerprint: row.GetFingerprint(),
+		IncrementId: rand.Text(),
 		BucketUnix:  row.GetBucketUnix(),
 		Signal:      row.GetSignal(),
 		Service:     row.GetService(),
@@ -85,7 +96,7 @@ func (r *HourlyRecorder) run() {
 	// produced identical insert blocks that ClickHouse's
 	// replicated_deduplication_window silently dropped (prod incident).
 	// Rows keep their hourly bucket; partial increments sum in the table.
-	delay := time.Duration(rand.Int64N(int64(r.flushInterval))) //nolint:gosec // G404: scheduling jitter, not a secret
+	delay := time.Duration(jitter.Int64N(int64(r.flushInterval))) //nolint:gosec // G404: scheduling jitter, not a secret
 	for {
 		timer := time.NewTimer(delay)
 		select {
@@ -100,20 +111,90 @@ func (r *HourlyRecorder) run() {
 	}
 }
 
-// flush publishes the buffered rows once; on failure they are counted and
-// dropped (accepted loss).
+// A failed or ambiguous acknowledgement replays exactly the same increments.
+// ReplacingMergeTree and FINAL give retries one logical row per increment.
 func (r *HourlyRecorder) flush() {
-	rows := r.snapshot()
-	if len(rows) == 0 {
+	if len(r.pending) == 0 {
+		r.pending = r.snapshot()
+	}
+	if err := os.MkdirAll(r.spool, 0o700); err != nil {
+		r.failed(err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), publishTimeout)
-	err := r.pub.Publish(ctx, rows)
-	cancel()
+	root, err := os.OpenRoot(r.spool)
 	if err != nil {
-		metrics.IngestionStatsPublishDropped.Add(float64(len(rows)))
-		slog.Warn("ingestion_stats: publish failed, dropping rows", slog.Any("error", err), slog.Int("rows", len(rows)))
+		r.failed(err)
+		return
 	}
+	defer func() { _ = root.Close() }()
+	if len(r.pending) > 0 {
+		if err := r.persist(root); err != nil {
+			r.failed(err)
+			return
+		}
+		r.pending = nil
+	}
+	entries, err := os.ReadDir(r.spool)
+	if err != nil {
+		r.failed(err)
+		return
+	}
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		path := entry.Name()
+		data, err := root.ReadFile(path)
+		if err != nil {
+			r.failed(err)
+			continue
+		}
+		var rows []*schema.StatRow
+		if err = json.Unmarshal(data, &rows); err != nil {
+			r.failed(err)
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), publishTimeout)
+		err = r.pub.Publish(ctx, rows)
+		cancel()
+		if err != nil {
+			r.failed(err)
+			return
+		}
+		if err = root.Remove(path); err != nil {
+			r.failed(err)
+			return
+		}
+	}
+}
+
+func (r *HourlyRecorder) persist(root *os.Root) error {
+	data, err := json.Marshal(r.pending)
+	if err != nil {
+		return err
+	}
+	dest := r.pending[0].IncrementId + ".json"
+	tmp := dest + ".tmp"
+	file, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err = file.Write(data); err == nil {
+		err = file.Sync()
+	}
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return root.Rename(tmp, dest)
+}
+
+func (r *HourlyRecorder) failed(err error) {
+	metrics.IngestionStatsFlushFailures.Inc()
+	slog.Warn("ingestion_stats: flush failed, retaining increments for retry", slog.Any("error", err))
 }
 
 func (r *HourlyRecorder) snapshot() []*schema.StatRow {

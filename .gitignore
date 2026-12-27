@@ -25,3 +25,5 @@ bin/
 # Local env files
 .env
 .env.local
+
+.usage-spool/

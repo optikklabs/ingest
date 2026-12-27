@@ -2,8 +2,9 @@ package llmscores
 
 import (
 	"encoding/json"
+	"io"
+	"math"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -14,21 +15,38 @@ import (
 
 const sourceHuman = "human"
 
-var validDataTypes = []string{typeNumeric, typeBoolean, typeCategorical}
+func validateScore(dataType string, value *float64, label string) string {
+	switch dataType {
+	case typeNumeric, typeBoolean:
+		if value == nil || math.IsNaN(*value) || math.IsInf(*value, 0) {
+			return "a finite value is required"
+		}
+		if dataType == typeBoolean && *value != 0 && *value != 1 {
+			return "boolean scores require 0 or 1"
+		}
+	case typeCategorical:
+		if label == "" || value != nil {
+			return "categorical scores require stringValue and no numeric value"
+		}
+	default:
+		return "dataType must be numeric, boolean or categorical"
+	}
+	return ""
+}
 
 type HumanScoreRequest struct {
-	TenantID    uint32  `json:"tenantId"`
-	TraceID     string  `json:"traceId"`
-	SpanID      string  `json:"spanId"`
-	SessionID   string  `json:"sessionId"`
-	UserID      string  `json:"userId"`
-	Service     string  `json:"service"`
-	Environment string  `json:"environment"`
-	Name        string  `json:"name"`
-	DataType    string  `json:"dataType"`
-	Value       float64 `json:"value"`
-	StringValue string  `json:"stringValue"`
-	Comment     string  `json:"comment"`
+	TenantID    uint32   `json:"tenantId"`
+	TraceID     string   `json:"traceId"`
+	SpanID      string   `json:"spanId"`
+	SessionID   string   `json:"sessionId"`
+	UserID      string   `json:"userId"`
+	Service     string   `json:"service"`
+	Environment string   `json:"environment"`
+	Name        string   `json:"name"`
+	DataType    string   `json:"dataType"`
+	Value       *float64 `json:"value"`
+	StringValue string   `json:"stringValue"`
+	Comment     string   `json:"comment"`
 }
 
 // HTTPHandler accepts authenticated internal score writes and publishes them
@@ -53,12 +71,19 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid json: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	switch {
-	case req.TenantID == 0 || strings.TrimSpace(req.TraceID) == "" || strings.TrimSpace(req.Name) == "":
+	if err := dec.Decode(new(any)); err != io.EOF {
+		http.Error(w, "expected one score", http.StatusBadRequest)
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	req.TraceID = strings.TrimSpace(req.TraceID)
+	req.StringValue = strings.TrimSpace(req.StringValue)
+	if req.TenantID == 0 || req.TraceID == "" || req.Name == "" {
 		http.Error(w, "tenantId, traceId and name are required", http.StatusBadRequest)
 		return
-	case !slices.Contains(validDataTypes, req.DataType):
-		http.Error(w, "dataType must be numeric, boolean or categorical", http.StatusBadRequest)
+	}
+	if msg := validateScore(req.DataType, req.Value, req.StringValue); msg != "" {
+		http.Error(w, msg, http.StatusBadRequest)
 		return
 	}
 	row := &schema.ScoreRow{
@@ -73,9 +98,11 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Name:        req.Name,
 		Source:      sourceHuman,
 		DataType:    req.DataType,
-		Value:       req.Value,
 		StringValue: req.StringValue,
 		Comment:     otlp.TruncateUTF8(req.Comment, maxCommentBytes),
+	}
+	if req.Value != nil {
+		row.Value = *req.Value
 	}
 	if err := h.pub.Publish(r.Context(), []*schema.ScoreRow{row}); err != nil {
 		http.Error(w, "failed to enqueue score", http.StatusBadGateway)

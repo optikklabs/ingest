@@ -12,6 +12,7 @@ import (
 const signalLabel = "metric_series"
 
 type Identity struct {
+	eventBucket int64
 	tenant      uint32
 	fingerprint uint64
 	kind, unit  string
@@ -20,7 +21,7 @@ type Identity struct {
 
 // Key retains incompatible definitions even when their stored fingerprints coincide.
 func Key(r *schema.SeriesRow) Identity {
-	return Identity{r.GetTenantId(), r.GetFingerprint(), r.GetMetricType(), r.GetUnit(), r.GetIsMonotonic()}
+	return Identity{r.GetTimestampNs() / int64(6*time.Hour), r.GetTenantId(), r.GetFingerprint(), r.GetMetricType(), r.GetUnit(), r.GetIsMonotonic()}
 }
 
 // Dedup suppresses cross-request series metadata republish: a series row is
@@ -34,7 +35,7 @@ type Dedup struct {
 }
 
 func NewDedup(capacity int, republishInterval time.Duration) *Dedup {
-	if capacity <= 0 || republishInterval <= 0 {
+	if capacity <= 0 || republishInterval < time.Second {
 		return nil
 	}
 	cache, _ := lru.NewWithEvict(capacity, func(Identity, int64) {

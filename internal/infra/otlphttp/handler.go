@@ -1,13 +1,18 @@
 package otlphttp
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"mime"
 	"net/http"
 	"strings"
+
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -53,7 +58,7 @@ func Export[Req proto.Message, Resp proto.Message](resolver auth.TenantResolver,
 		}
 		req := newReq()
 		if contentType == "application/json" {
-			err = protojson.Unmarshal(body, req)
+			err = decodeOTLPJSON(body, req)
 		} else {
 			err = proto.Unmarshal(body, req)
 		}
@@ -116,4 +121,63 @@ func writeError(w http.ResponseWriter, err error) {
 		httpCode = http.StatusInternalServerError
 	}
 	http.Error(w, status.Convert(err).Message(), httpCode)
+}
+
+// OTLP JSON uses hexadecimal IDs. Other bytes follow protobuf JSON mapping.
+func decodeOTLPJSON(body []byte, req proto.Message) error {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var doc map[string]any
+	if err := dec.Decode(&doc); err != nil {
+		return err
+	}
+	if doc == nil || dec.Decode(new(any)) != io.EOF {
+		return errors.New("invalid OTLP JSON")
+	}
+	if err := convertIDs(doc, req.ProtoReflect().Descriptor()); err != nil {
+		return err
+	}
+	data, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	return (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(data, req)
+}
+
+func convertIDs(obj map[string]any, desc protoreflect.MessageDescriptor) error {
+	for name, value := range obj {
+		field := desc.Fields().ByJSONName(name)
+		if field == nil {
+			field = desc.Fields().ByName(protoreflect.Name(name))
+		}
+		if field == nil || value == nil {
+			continue
+		}
+		if field.Kind() == protoreflect.BytesKind {
+			switch field.Name() {
+			case "trace_id", "span_id", "parent_span_id":
+				s, ok := value.(string)
+				if !ok {
+					return errors.New("invalid OTLP identifier")
+				}
+				id, err := hex.DecodeString(s)
+				if err != nil {
+					return err
+				}
+				obj[name] = id
+			}
+		} else if field.Kind() == protoreflect.MessageKind {
+			items := []any{value}
+			if field.IsList() {
+				items, _ = value.([]any)
+			}
+			for _, item := range items {
+				child, _ := item.(map[string]any)
+				if err := convertIDs(child, field.Message()); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }

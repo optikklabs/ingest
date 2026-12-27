@@ -29,7 +29,9 @@ CREATE TABLE IF NOT EXISTS optikk.metrics (
 ) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/optikk/metrics_v2', '{replica}')
 PARTITION BY toYYYYMMDD(timestamp)
 ORDER BY (tenant_id, metric_name, fingerprint, timestamp)
-TTL timestamp + INTERVAL 2 DAY DELETE
+-- Infrastructure rates and active-series counts need exact sample boundaries.
+TTL toDateTime(timestamp) + INTERVAL 3 DAY TO VOLUME 'main',
+    toDateTime(timestamp) + INTERVAL 32 DAY DELETE
 SETTINGS
     storage_policy = 'tiered',
     index_granularity = 8192,

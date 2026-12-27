@@ -28,6 +28,7 @@ COPY config.yml .
 EXPOSE 18090 18317 18318
 
 # Numeric so runAsNonRoot can verify the user (65534 = nobody).
+RUN mkdir -p /app/.usage-spool && chown 65534:65534 /app/.usage-spool
 USER 65534:65534
 
 ENTRYPOINT ["./ingest"]

@@ -2,26 +2,26 @@ package fingerprint
 
 import (
 	"fmt"
-	"maps"
+
 	"math/rand"
 	"testing"
 )
 
-// referenceSeriesHash is the original implementation, kept verbatim as the
-// equivalence oracle: fingerprints persist in metrics_series, so SeriesHash
-// must produce byte-identical hashes forever. It expects resource attributes
-// already stripped of high-cardinality keys.
+// Independently construct the expected identity for an empty descriptor.
 func referenceSeriesHash(metricName, temporality string, filteredResAttrs, dpAttrs map[string]string) uint64 {
 	merged := make(map[string]string, len(filteredResAttrs)+len(dpAttrs)+2)
-	maps.Copy(merged, filteredResAttrs)
+	for k, v := range filteredResAttrs {
+		merged["resource:"+k] = v
+	}
 	for k, v := range dpAttrs {
 		if _, drop := highCardinalityKeys[k]; !drop {
-			merged[k] = v
+			merged["point:"+k] = v
 		}
 	}
 	merged["__temporality__"] = temporality
 	merged["__name__"] = metricName
 
+	merged["__type__"], merged["__unit__"], merged["__monotonic__"] = "", "", "false"
 	return FingerprintHash(merged)
 }
 
@@ -80,7 +80,7 @@ func TestSeriesHashMatchesReference(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			want := referenceSeriesHash(tc.metric, tc.temporal, dropHighCardinality(tc.res), tc.dp)
-			got := SeriesHash(tc.metric, tc.temporal, tc.res, tc.dp)
+			got := SeriesHash(tc.metric, tc.temporal, tc.res, tc.dp, MetricDescriptor{})
 			if got != want {
 				t.Fatalf("hash mismatch: got %d want %d", got, want)
 			}
@@ -105,7 +105,7 @@ func TestSeriesHashMatchesReferenceRandomized(t *testing.T) {
 		res := randAttrs(rng.Intn(8))
 		dp := randAttrs(rng.Intn(6))
 		want := referenceSeriesHash("m", "Cumulative", dropHighCardinality(res), dp)
-		got := SeriesHash("m", "Cumulative", res, dp)
+		got := SeriesHash("m", "Cumulative", res, dp, MetricDescriptor{})
 		if got != want {
 			t.Fatalf("iteration %d mismatch (res=%v dp=%v): got %d want %d", i, res, dp, got, want)
 		}

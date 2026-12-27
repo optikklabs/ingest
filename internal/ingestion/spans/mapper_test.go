@@ -154,7 +154,7 @@ func TestBuildSpanRowReadsBothDBConventions(t *testing.T) {
 		"legacy": {strAttr("db.system", "postgresql"), strAttr("db.name", "shop"), strAttr("db.statement", "SELECT 1")},
 		"stable": {strAttr("db.system.name", "postgresql"), strAttr("db.namespace", "shop"), strAttr("db.query.text", "SELECT 1")},
 	} {
-		row, err := buildSpanRow(1, map[string]string{}, fingerprint.ResourceDimensions{}, &trace.Span{Attributes: attrs})
+		row, err := buildSpanRow(1, map[string]string{}, fingerprint.ResourceDimensions{}, &trace.Span{TraceId: []byte("0123456789abcdef"), SpanId: []byte("12345678"), StartTimeUnixNano: 1, EndTimeUnixNano: 2, Attributes: attrs})
 		if err != nil {
 			t.Fatalf("%s: unexpected error: %v", name, err)
 		}
@@ -175,5 +175,30 @@ func TestBuildSpanRowRejectsNegativeDuration(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("expected error for span with end_time_unix_nano < start_time_unix_nano")
+	}
+}
+
+func TestSpanTimestampBounds(t *testing.T) {
+	for _, pair := range [][2]uint64{{0, 1}, {0, 0}, {1, 0}, {1, 1 << 63}, {1 << 63, 1 << 63}} {
+		if _, err := spanDuration(&trace.Span{StartTimeUnixNano: pair[0], EndTimeUnixNano: pair[1]}); err == nil {
+			t.Fatal(pair)
+		}
+	}
+	if n, err := spanDuration(&trace.Span{StartTimeUnixNano: 1, EndTimeUnixNano: 1}); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+}
+
+func TestSpanIdentityAndEventTimes(t *testing.T) {
+	s := &trace.Span{StartTimeUnixNano: 1, EndTimeUnixNano: 2, TraceId: []byte("0123456789abcdef"), SpanId: []byte("12345678")}
+	for _, id := range [][]byte{nil, {1}, make([]byte, 8), make([]byte, 9)} {
+		s.SpanId = id
+		if _, err := buildSpanRow(1, nil, fingerprint.ResourceDimensions{}, s); err == nil {
+			t.Errorf("accepted %v", id)
+		}
+	}
+	events := serializeEvents([]*trace.Span_Event{{}, {TimeUnixNano: 1 << 63}, {TimeUnixNano: 1}})
+	if len(events) != 1 || events[0].TimeUnixNano != 1 {
+		t.Fatal(events)
 	}
 }

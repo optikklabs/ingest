@@ -10,7 +10,8 @@ option go_package = "github.com/optikklabs/ingest/internal/ingestion/ingestionst
                                                                                  
 message StatRow {
   uint32 tenant_id    = 1;
-  uint64 fingerprint  = 2;
+  reserved 2;
+  string increment_id = 9;
   int64  bucket_unix  = 3;
   string signal       = 4;
   string service      = 5;

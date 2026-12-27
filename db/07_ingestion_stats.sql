@@ -5,11 +5,12 @@ CREATE TABLE IF NOT EXISTS optikk.ingestion_stats (
     signal        LowCardinality(String),
     service       LowCardinality(String),
     environment   LowCardinality(String),
+    increment_id String,
     record_count  UInt64 CODEC(T64, ZSTD(1)),
     byte_count    UInt64 CODEC(T64, ZSTD(1))
-) ENGINE = ReplicatedSummingMergeTree('/clickhouse/tables/{shard}/optikk/ingestion_stats', '{replica}')
+) ENGINE = ReplicatedReplacingMergeTree('/clickhouse/tables/{shard}/optikk/ingestion_stats', '{replica}')
 PARTITION BY toYYYYMM(bucket_hour)
-ORDER BY (tenant_id, bucket_hour, signal, service, environment)
+ORDER BY (tenant_id, bucket_hour, signal, service, environment, increment_id)
 TTL
     bucket_hour + INTERVAL 30 DAY TO VOLUME 'main',
     bucket_hour + INTERVAL 400 DAY DELETE

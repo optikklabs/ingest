@@ -152,10 +152,10 @@ var (
 		Help:      "Best-effort side-topic publishes dropped (queue full or publish error), by signal and topic.",
 	}, []string{"signal", "topic"})
 
-	IngestionStatsPublishDropped = promauto.NewCounter(prometheus.CounterOpts{
+	IngestionStatsFlushFailures = promauto.NewCounter(prometheus.CounterOpts{
 		Namespace: "optikk",
 		Subsystem: "ingest",
-		Name:      "ingestion_stats_publish_dropped_total",
-		Help:      "Hourly ingestion-stat rows dropped after a failed publish.",
+		Name:      "ingestion_stats_flush_failures_total",
+		Help:      "Hourly usage flush failures awaiting retry.",
 	})
 )

@@ -1,6 +1,7 @@
 package spans
 
 import (
+	"bytes"
 	"fmt"
 	"maps"
 	"slices"
@@ -85,6 +86,14 @@ func buildSpanRow(tenantID int64, baseAttrs map[string]string, dims fingerprint.
 	dur, err := spanDuration(s)
 	if err != nil {
 		return nil, err
+	}
+	if !otlp.ValidID(s.TraceId, 16) || !otlp.ValidID(s.SpanId, 8) || !otlp.ValidOptionalID(s.ParentSpanId, 8) || bytes.Equal(s.SpanId, s.ParentSpanId) {
+		return nil, fmt.Errorf("span %q: invalid trace, span or parent ID", s.Name)
+	}
+	for _, link := range s.Links {
+		if !otlp.ValidID(link.GetTraceId(), 16) || !otlp.ValidID(link.GetSpanId(), 8) {
+			return nil, fmt.Errorf("span %q: invalid link IDs", s.Name)
+		}
 	}
 	normalizeMessagingAttrs(spanMap)
 	gen := extractGenAI(spanMap, dur, dims.Version)
@@ -223,6 +232,9 @@ func normalizeMessagingAttrs(spanMap map[string]string) {
 }
 
 func spanDuration(s *trace.Span) (uint64, error) {
+	if !otlp.ValidTimestamp(s.GetStartTimeUnixNano()) || !otlp.ValidTimestamp(s.GetEndTimeUnixNano()) {
+		return 0, fmt.Errorf("span %q: start and end must be positive signed Unix nanoseconds", s.GetName())
+	}
 	if s.EndTimeUnixNano < s.StartTimeUnixNano {
 		return 0, fmt.Errorf("span %q: end_time_unix_nano (%d) is before start_time_unix_nano (%d)",
 			s.GetName(), s.EndTimeUnixNano, s.StartTimeUnixNano)
@@ -236,6 +248,10 @@ func serializeEvents(events []*trace.Span_Event) []*schema.Row_SpanEvent {
 	}
 	out := make([]*schema.Row_SpanEvent, 0, len(events))
 	for _, e := range events {
+		// Invalid optional event times must not invalidate the parent span.
+		if !otlp.ValidTimestamp(e.GetTimeUnixNano()) {
+			continue
+		}
 		out = append(out, &schema.Row_SpanEvent{
 			Name:         e.Name,
 			TimeUnixNano: e.TimeUnixNano,

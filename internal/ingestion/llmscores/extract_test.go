@@ -39,3 +39,19 @@ func TestExtractFromSpansCapsCommentOnRuneBoundary(t *testing.T) {
 		t.Fatalf("score row does not marshal: %v", err)
 	}
 }
+
+func TestEventScoreTypes(t *testing.T) {
+	row := &spansschema.Row{}
+	for _, tc := range []struct {
+		kind, raw, label string
+		valid            bool
+	}{
+		{"numeric", "NaN", "", false}, {"numeric", "", "", false}, {"boolean", "2", "", false}, {"categorical", "", " ", false},
+		{"categorical", "1", "one", true}, {"numeric", "0", "", true}, {"boolean", "false", "", true},
+	} {
+		s := langfuseScore(row, map[string]string{"langfuse.score.name": " fixture ", "langfuse.score.dataType": tc.kind, "langfuse.score.value": tc.raw, "langfuse.score.stringValue": tc.label})
+		if (s != nil) != tc.valid || s != nil && (s.Name != "fixture" || s.DataType != tc.kind || tc.kind == "categorical" && s.StringValue != "one") {
+			t.Fatal(tc, s)
+		}
+	}
+}
