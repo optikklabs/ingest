@@ -11,9 +11,16 @@ import (
 
 const signalLabel = "metric_series"
 
-type dedupKey struct {
+type Identity struct {
 	tenant      uint32
 	fingerprint uint64
+	kind, unit  string
+	monotonic   bool
+}
+
+// Key retains incompatible definitions even when their stored fingerprints coincide.
+func Key(r *schema.SeriesRow) Identity {
+	return Identity{r.GetTenantId(), r.GetFingerprint(), r.GetMetricType(), r.GetUnit(), r.GetIsMonotonic()}
 }
 
 // Dedup suppresses cross-request series metadata republish: a series row is
@@ -23,14 +30,14 @@ type dedupKey struct {
 // harmless: metrics_series is a ReplacingMergeTree.
 type Dedup struct {
 	bucketSecs int64
-	cache      *lru.Cache[dedupKey, int64]
+	cache      *lru.Cache[Identity, int64]
 }
 
 func NewDedup(capacity int, republishInterval time.Duration) *Dedup {
 	if capacity <= 0 || republishInterval <= 0 {
 		return nil
 	}
-	cache, _ := lru.NewWithEvict(capacity, func(dedupKey, int64) {
+	cache, _ := lru.NewWithEvict(capacity, func(Identity, int64) {
 		obsmetrics.SeriesDedupEvictions.WithLabelValues(signalLabel).Inc()
 	})
 	return &Dedup{bucketSecs: int64(republishInterval / time.Second), cache: cache}
@@ -51,7 +58,7 @@ func (d *Dedup) FilterUnpublished(rows []*schema.SeriesRow, bucket int64) []*sch
 	}
 	out := make([]*schema.SeriesRow, 0, len(rows))
 	for _, r := range rows {
-		k := dedupKey{tenant: r.GetTenantId(), fingerprint: r.GetFingerprint()}
+		k := Key(r)
 		if last, ok := d.cache.Get(k); ok && last >= bucket {
 			continue
 		}
@@ -73,7 +80,7 @@ func (d *Dedup) MarkPublished(rows []*schema.SeriesRow, bucket int64) {
 		return
 	}
 	for _, r := range rows {
-		k := dedupKey{tenant: r.GetTenantId(), fingerprint: r.GetFingerprint()}
+		k := Key(r)
 		d.cache.Add(k, bucket)
 	}
 }

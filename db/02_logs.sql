@@ -14,13 +14,13 @@ CREATE TABLE IF NOT EXISTS optikk.logs (
 
     severity_text        LowCardinality(String) CODEC(ZSTD(1)),
     severity_number      UInt8 DEFAULT 0,
-    -- OTel severity ladder: 0 unset, then one bucket per 4 numbers up to FATAL.
-    severity_bucket      UInt8 MATERIALIZED if(severity_number = 0, 0, least(intDiv(severity_number - 1, 4), 5)) CODEC(T64, ZSTD(1)),
+    -- OTel severity ladder: canonical text maps TRACE through FATAL to 0..5, UNSET to 6.
+    severity_bucket      UInt8 MATERIALIZED transform(severity_text, ['TRACE','DEBUG','INFO','WARN','ERROR','FATAL'], [0,1,2,3,4,5], 6) CODEC(T64, ZSTD(1)),
     attributes_string    Map(LowCardinality(String), String) CODEC(ZSTD(1)),
     attributes_number    Map(LowCardinality(String), Float64) CODEC(ZSTD(1)),
     attributes_bool      Map(LowCardinality(String), Bool) CODEC(ZSTD(1)),
 
-    observed_timestamp   UInt64 CODEC(DoubleDelta, LZ4),
+    observed_timestamp   DateTime64(9) CODEC(DoubleDelta, LZ4),
     span_id              String CODEC(ZSTD(1)),
     trace_flags          UInt32 DEFAULT 0,
     body                 String CODEC(ZSTD(2)),
@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS optikk.logs (
     -- Prunes the explorer's case-insensitive substring search
     -- (lowerUTF8(body) LIKE '%term%'); position* functions cannot use it.
     INDEX idx_body_ngram   lowerUTF8(body) TYPE ngrambf_v1(4, 1024, 3, 7) GRANULARITY 4
-) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/optikk/logs_v2', '{replica}')
+) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/optikk/logs_v3', '{replica}')
 PARTITION BY toYYYYMMDD(timestamp)
 ORDER BY (tenant_id, ts_bucket, timestamp)
 TTL

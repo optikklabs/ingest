@@ -62,7 +62,7 @@ SELECT
     any(cloud_region)    AS cloud_region,
     any(cloud_platform)  AS cloud_platform,
     any(k8s_node)        AS k8s_node,
-    argMaxState(value, timestamp) AS val_last,
+    argMaxState(value, toDateTime(timestamp)) AS val_last,
     min(value)     AS val_min,
     max(value)     AS val_max,
     sum(value)     AS val_sum,

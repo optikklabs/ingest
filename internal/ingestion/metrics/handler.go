@@ -6,7 +6,6 @@ import (
 	"time"
 
 	metricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/optikklabs/ingest/internal/ingestion/core"
 	"github.com/optikklabs/ingest/internal/ingestion/ingestionstats"
@@ -58,22 +57,11 @@ func (h *Handler) Export(ctx context.Context, req *metricspb.ExportMetricsServic
 func (h *Handler) publishPair(ctx context.Context, rows []*schema.Row, seriesRows []*seriesschema.SeriesRow) error {
 	bucket := h.seriesDedup.Bucket(time.Now())
 	unpublished := h.seriesDedup.FilterUnpublished(seriesRows, bucket)
-	group, groupCtx := errgroup.WithContext(ctx)
-	group.Go(func() error {
-		if err := h.seriesPublisher.Publish(groupCtx, unpublished); err != nil {
-			return fmt.Errorf("metric series publish: %w", err)
-		}
-		return nil
-	})
-	group.Go(func() error {
-		if err := h.metricsPublisher.Publish(groupCtx, rows); err != nil {
-			return fmt.Errorf("metric payload publish: %w", err)
-		}
-		return nil
-	})
-	if err := group.Wait(); err != nil {
-		return err
+	// Metadata is replaceable. Never publish samples before its acknowledgement:
+	// a metadata failure must not make the exporter retry accepted samples.
+	if err := h.seriesPublisher.Publish(ctx, unpublished); err != nil {
+		return fmt.Errorf("metric series publish: %w", err)
 	}
 	h.seriesDedup.MarkPublished(unpublished, bucket)
-	return nil
+	return h.metricsPublisher.Publish(ctx, rows)
 }

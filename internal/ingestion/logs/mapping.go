@@ -40,7 +40,7 @@ func rowDataValues(r *schema.Row, dst []any) {
 	dst[12] = r.GetAttributesString()
 	dst[13] = r.GetAttributesNumber()
 	dst[14] = r.GetAttributesBool()
-	dst[15] = r.GetObservedTimestampNs()
+	dst[15] = time.Unix(0, int64(r.GetObservedTimestampNs()))
 	dst[16] = r.GetSpanId()
 	dst[17] = r.GetTraceFlags()
 	dst[18] = r.GetBody()

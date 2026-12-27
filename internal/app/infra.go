@@ -16,15 +16,18 @@ import (
 	"github.com/optikklabs/ingest/internal/infra/authrepo"
 	dbutil "github.com/optikklabs/ingest/internal/infra/database"
 	kafkainfra "github.com/optikklabs/ingest/internal/infra/kafka"
+	"github.com/optikklabs/ingest/internal/ingestion/core"
+	llmscoresschema "github.com/optikklabs/ingest/internal/ingestion/llmscores/schema"
 )
 
 type Infra struct {
-	DB            *sql.DB
-	CH            clickhouse.Conn
-	Authenticator *auth.Authenticator
-	Ingest        []Module
-	LagPollers    []*kafkainfra.LagPoller
-	Consumers     []func(context.Context)
+	DB             *sql.DB
+	CH             clickhouse.Conn
+	Authenticator  *auth.Authenticator
+	ScoresProducer core.Publisher[*llmscoresschema.ScoreRow]
+	Ingest         []Module
+	LagPollers     []*kafkainfra.LagPoller
+	Consumers      []func(context.Context)
 
 	KafkaProducer   *kgo.Client
 	consumerClients []*kgo.Client
@@ -63,6 +66,7 @@ func newInfra(cfg config.Config) (_ *Infra, err error) {
 		DB:              dbConn,
 		CH:              chConn,
 		Authenticator:   authenticator,
+		ScoresProducer:  ingest.scoresProducer,
 		Ingest:          ingest.modules,
 		LagPollers:      ingest.lagPollers,
 		Consumers:       ingest.consumers,

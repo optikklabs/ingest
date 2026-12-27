@@ -4,7 +4,7 @@ CREATE TABLE IF NOT EXISTS optikk.metrics (
     metric_name        LowCardinality(String),
     temporality        LowCardinality(String) DEFAULT 'Unspecified',
     fingerprint        UInt64 CODEC(ZSTD(1)),
-    timestamp          DateTime CODEC(DoubleDelta, LZ4),
+    timestamp          DateTime64(9) CODEC(DoubleDelta, LZ4),
     value              Float64 CODEC(Gorilla, ZSTD(1)),
     hist_sum           Float64 CODEC(Gorilla, ZSTD(1)),
     hist_count         UInt64 CODEC(T64, ZSTD(1)),
@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS optikk.metrics (
     cloud_region       LowCardinality(String) CODEC(ZSTD(1)),
     cloud_platform     LowCardinality(String) CODEC(ZSTD(1)),
     k8s_node           LowCardinality(String) CODEC(ZSTD(1))
-) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/optikk/metrics', '{replica}')
+) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/optikk/metrics_v2', '{replica}')
 PARTITION BY toYYYYMMDD(timestamp)
 ORDER BY (tenant_id, metric_name, fingerprint, timestamp)
 TTL timestamp + INTERVAL 2 DAY DELETE

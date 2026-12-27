@@ -12,6 +12,7 @@ import (
 	obsmetrics "github.com/optikklabs/ingest/internal/infra/metrics"
 	"github.com/optikklabs/ingest/internal/ingestion/ingestionstats"
 	"github.com/optikklabs/ingest/internal/ingestion/metrics/schema"
+	"github.com/optikklabs/ingest/internal/ingestion/metricseries"
 	seriesschema "github.com/optikklabs/ingest/internal/ingestion/metricseries/schema"
 	"github.com/optikklabs/ingest/internal/shared/fingerprint"
 	"github.com/optikklabs/ingest/internal/shared/otlp"
@@ -52,7 +53,7 @@ func hostResourceAttrs(resMap map[string]string) map[string]string {
 }
 
 func mapRequest(tenantID int64, req *metricspb.ExportMetricsServiceRequest) ([]*schema.Row, []*seriesschema.SeriesRow, []ingestionstats.ResourceUsage, error) {
-	acc := &rowAccumulator{seen: make(map[uint64]struct{})}
+	acc := &rowAccumulator{seen: make(map[metricseries.Identity]struct{})}
 	usage := make([]ingestionstats.ResourceUsage, 0, len(req.GetResourceMetrics()))
 	for _, rm := range req.GetResourceMetrics() {
 		var resAttrs []*commonpb.KeyValue
@@ -84,7 +85,7 @@ func mapRequest(tenantID int64, req *metricspb.ExportMetricsServiceRequest) ([]*
 type rowAccumulator struct {
 	rows   []*schema.Row
 	series []*seriesschema.SeriesRow
-	seen   map[uint64]struct{}
+	seen   map[metricseries.Identity]struct{}
 }
 
 func (a *rowAccumulator) add(row *schema.Row, series *seriesschema.SeriesRow) {
@@ -93,10 +94,11 @@ func (a *rowAccumulator) add(row *schema.Row, series *seriesschema.SeriesRow) {
 	if fp == 0 {
 		return
 	}
-	if _, ok := a.seen[fp]; ok {
+	key := metricseries.Key(series)
+	if _, ok := a.seen[key]; ok {
 		return
 	}
-	a.seen[fp] = struct{}{}
+	a.seen[key] = struct{}{}
 	a.series = append(a.series, series)
 }
 
@@ -153,6 +155,8 @@ func histogramRow(hdr rowHeader, m *metricsdatapb.Metric, temporality string, dp
 	tsNs := int64(dp.GetTimeUnixNano())
 	attrs := otlp.AttrsToMap(dp.GetAttributes())
 	row, series := scalarRow(hdr, m, m.GetName(), "Histogram", temporality, false, tsNs, attrs, 0)
+	// NaN propagates missing sums through additive rollups. Never expose it as JSON.
+	row.HistSum = math.NaN()
 	if dp.Sum != nil {
 		row.HistSum = *dp.Sum
 	}
@@ -170,6 +174,8 @@ func expHistogramRow(hdr rowHeader, m *metricsdatapb.Metric, temporality string,
 	tsNs := int64(dp.GetTimeUnixNano())
 	attrs := otlp.AttrsToMap(dp.GetAttributes())
 	row, series := scalarRow(hdr, m, m.GetName(), "ExponentialHistogram", temporality, false, tsNs, attrs, 0)
+	// NaN propagates missing sums through additive rollups. Never expose it as JSON.
+	row.HistSum = math.NaN()
 	if dp.Sum != nil {
 		row.HistSum = *dp.Sum
 	}
@@ -184,6 +190,9 @@ func expBucketsToExplicit(metricName string, dp *metricsdatapb.ExponentialHistog
 	}
 	counts := dp.GetPositive().GetBucketCounts()
 	if len(counts) == 0 {
+		if dp.GetZeroCount() > 0 {
+			return []float64{dp.GetZeroThreshold()}, []uint64{dp.GetZeroCount(), 0}, nil
+		}
 		return nil, nil, nil
 	}
 	base := math.Pow(2, math.Pow(2, float64(-dp.GetScale())))

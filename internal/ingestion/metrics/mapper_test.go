@@ -1,8 +1,17 @@
 package metrics
 
 import (
+	"context"
+	"errors"
+	"math"
+	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/optikklabs/ingest/internal/ingestion/metrics/schema"
+	"github.com/optikklabs/ingest/internal/ingestion/metricseries"
+	seriesschema "github.com/optikklabs/ingest/internal/ingestion/metricseries/schema"
 
 	metricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
@@ -59,5 +68,43 @@ func TestMapRequest_Validation(t *testing.T) {
 				t.Fatalf("err=%v row.CloudRegion=%q series.aws.region=%q", err, rows[0].CloudRegion, series[0].ResourceAttributes["aws.region"])
 			}
 		})
+	}
+}
+
+func TestHistogramPresence(t *testing.T) {
+	m := &metricsdatapb.Metric{Name: "duration"}
+	row, _, err := expHistogramRow(rowHeader{}, m, "Delta", &metricsdatapb.ExponentialHistogramDataPoint{Count: 7, ZeroCount: 7})
+	if err != nil || !math.IsNaN(row.HistSum) || !slices.Equal(row.HistBuckets, []float64{0}) || !slices.Equal(row.HistCounts, []uint64{7, 0}) {
+		t.Fatal(row, err)
+	}
+	missing, _ := histogramRow(rowHeader{}, m, "Delta", &metricsdatapb.HistogramDataPoint{})
+	zero, _ := histogramRow(rowHeader{}, m, "Delta", &metricsdatapb.HistogramDataPoint{Sum: new(float64)})
+	if !math.IsNaN(missing.HistSum) || zero.HistSum != 0 {
+		t.Fatal("missing and measured zero must differ")
+	}
+}
+
+type recordingPublisher[T any] struct {
+	count int
+	err   error
+}
+
+func (p *recordingPublisher[T]) Publish(_ context.Context, rows []T) error {
+	p.count += len(rows)
+	return p.err
+}
+
+func TestRetryAfterMetadataFailure(t *testing.T) {
+	data := new(recordingPublisher[*schema.Row])
+	meta := &recordingPublisher[*seriesschema.SeriesRow]{err: errors.New("publish failed")}
+	handler := NewHandler(data, meta, metricseries.NewDedup(10, time.Hour), nil)
+	rows := []*schema.Row{{}}
+	tags := []*seriesschema.SeriesRow{{Fingerprint: 1, MetricType: "Gauge"}, {Fingerprint: 1, MetricType: "Sum"}, {Fingerprint: 1, MetricType: "Sum", Unit: "ms"}}
+	if handler.publishPair(t.Context(), rows, tags) == nil || data.count != 0 {
+		t.Fatal("samples published before metadata")
+	}
+	meta.err = nil
+	if err := handler.publishPair(t.Context(), rows, tags); err != nil || data.count != 1 || meta.count != 6 {
+		t.Fatal(err, data.count, meta.count)
 	}
 }

@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS optikk.logs_stats_1m (
     severity_text   LowCardinality(String) CODEC(ZSTD(1)),
     severity_bucket UInt8                  CODEC(T64, ZSTD(1)),
     log_count       UInt64                 CODEC(T64, ZSTD(1))
-) ENGINE = ReplicatedSummingMergeTree('/clickhouse/tables/{shard}/optikk/logs_stats_1m', '{replica}')
+) ENGINE = ReplicatedSummingMergeTree('/clickhouse/tables/{shard}/optikk/logs_stats_1m_v2', '{replica}')
 PARTITION BY toYYYYMMDD(timestamp)
 ORDER BY (tenant_id, timestamp, service, host, pod, container, environment, severity_text, severity_bucket)
 TTL

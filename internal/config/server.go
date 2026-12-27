@@ -1,7 +1,8 @@
 package config
 
 type ServerConfig struct {
-	Port string `yaml:"port"`
+	Port          string `yaml:"port"`
+	InternalToken string `yaml:"internal_token"`
 }
 
 type OTLPConfig struct {

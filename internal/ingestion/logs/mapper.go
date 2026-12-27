@@ -1,11 +1,8 @@
 package logs
 
 import (
+	"crypto/rand"
 	"errors"
-	"fmt"
-	"hash/fnv"
-	"io"
-	"strconv"
 	"strings"
 
 	logspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
@@ -80,7 +77,17 @@ func buildLogRow(tenantID int64, res map[string]string, dims fingerprint.Resourc
 
 	traceID := otlp.BytesToHex(lr.GetTraceId())
 	body := otlp.AnyValueString(lr.GetBody())
-	logID := computeLogID(traceID, tsNs, body)
+	// Assign once before Kafka so redelivery retains identity, even for identical messages.
+	logID := rand.Text()
+	severity := resolveSeverity(lr)
+	if raw := lr.GetSeverityText(); raw != "" && raw != severity {
+		if attrStr == nil {
+			attrStr = map[string]string{}
+		}
+		if _, ok := attrStr["otel.severity_text"]; !ok {
+			attrStr["otel.severity_text"] = raw
+		}
+	}
 
 	return &schema.Row{
 		TenantId:            uint32(tenantID),
@@ -90,7 +97,7 @@ func buildLogRow(tenantID int64, res map[string]string, dims fingerprint.Resourc
 		TraceId:             traceID,
 		SpanId:              otlp.BytesToHex(lr.GetSpanId()),
 		TraceFlags:          lr.GetFlags(),
-		SeverityText:        resolveSeverity(lr),
+		SeverityText:        severity,
 		SeverityNumber:      sevNum,
 		Body:                body,
 		AttributesString:    attrStr,
@@ -108,28 +115,21 @@ func buildLogRow(tenantID int64, res map[string]string, dims fingerprint.Resourc
 	}, nil
 }
 
-// computeLogID is a stable FNV-1a hash of (trace_id, timestamp, body).
-// IDs are stored, so the hash inputs and hex format must never change.
-func computeLogID(traceID string, tsNs uint64, body string) string {
-	h := fnv.New64a()
-	_, _ = io.WriteString(h, traceID)
-	_, _ = h.Write([]byte{255})
-	_, _ = io.WriteString(h, strconv.FormatUint(tsNs, 10))
-	_, _ = h.Write([]byte{255})
-	_, _ = io.WriteString(h, body)
-	return fmt.Sprintf("%016x", h.Sum64())
-}
-
-// resolveSeverity prefers the record's text, falling back to the numeric
-// level; the result is always trimmed and upper-cased.
+// Numeric severity takes precedence. Text-only input uses the same ladder.
 func resolveSeverity(lr *logv1.LogRecord) string {
-	if s := strings.ToUpper(strings.TrimSpace(lr.GetSeverityText())); s != "" {
-		return s
-	}
 	n := int(lr.GetSeverityNumber())
 	switch {
-	case n <= 0:
-		return "UNSET"
+	case n <= 0 || n > 24:
+		switch text := strings.ToUpper(strings.TrimSpace(lr.GetSeverityText())); text {
+		case "TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL":
+			return text
+		case "WARNING":
+			return "WARN"
+		case "ERR":
+			return "ERROR"
+		default:
+			return "UNSET"
+		}
 	case n <= 4:
 		return "TRACE"
 	case n <= 8:

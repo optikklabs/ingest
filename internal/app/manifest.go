@@ -36,6 +36,7 @@ import (
 
 type ingestBundle struct {
 	modules         []Module
+	scoresProducer  *core.Producer[*llmscoresschema.ScoreRow]
 	producerClient  *kgo.Client
 	consumerClients []*kgo.Client
 	lagPollers      []*kafkainfra.LagPoller
@@ -66,6 +67,7 @@ type signalWireInput struct {
 	topicPrefix           string
 	ingestTopic, dlqTopic string
 	producerBase          *kafkainfra.Producer
+	scoresProducer        *core.Producer[*llmscoresschema.ScoreRow]
 	consumer              *kafkainfra.Consumer
 	ch                    clickhouse.Conn
 	sidePublishQueueSize  int
@@ -97,11 +99,7 @@ func wireSpans(in signalWireInput) (Module, func(context.Context)) {
 	producer := core.NewProducer[*spansschema.Row](in.ingestTopic, in.producerBase).
 		WithKeyFunc(func(r *spansschema.Row) []byte { return []byte(r.GetTraceId()) })
 
-	scoresTopic := kafkainfra.IngestTopic(in.topicPrefix, kafkainfra.SignalLLMScores)
-	scoresProducer := core.NewProducer[*llmscoresschema.ScoreRow](scoresTopic, in.producerBase).
-		WithKeyFunc(func(r *llmscoresschema.ScoreRow) []byte { return []byte(r.GetTraceId()) })
-
-	scoresPublisher := core.NewAsyncPublisher(scoresProducer, kafkainfra.SignalSpans, kafkainfra.SignalLLMScores, in.sidePublishQueueSize, in.sidePublishWorkers)
+	scoresPublisher := core.NewAsyncPublisher(in.scoresProducer, kafkainfra.SignalSpans, kafkainfra.SignalLLMScores, in.sidePublishQueueSize, in.sidePublishWorkers)
 	in.registerCloser(scoresPublisher.Close)
 
 	dlq := core.NewDLQ(in.producerBase, in.dlqTopic, kafkainfra.SignalSpans)
@@ -212,9 +210,13 @@ func buildIngest(cfg config.Config, ch clickhouse.Conn) (ingestBundle, error) {
 	}
 	slog.Info("kafka producer client connected", slog.Any("brokers", brokers))
 	producerBase := kafkainfra.NewProducer(producerClient)
+	scoresTopic := kafkainfra.IngestTopic(topicPrefix, kafkainfra.SignalLLMScores)
+	scoresProducer := core.NewProducer[*llmscoresschema.ScoreRow](scoresTopic, producerBase).
+		WithKeyFunc(func(r *llmscoresschema.ScoreRow) []byte { return []byte(r.GetTraceId()) })
 	stats := ingestionstats.NewHourlyRecorder(newStatsProducer(topicPrefix, producerBase), cfg.StatsFlushInterval())
 
 	b := ingestBundle{
+		scoresProducer:  scoresProducer,
 		producerClient:  producerClient,
 		modules:         make([]Module, 0, len(wirings)),
 		consumerClients: make([]*kgo.Client, 0, len(wirings)),
@@ -248,6 +250,7 @@ func buildIngest(cfg config.Config, ch clickhouse.Conn) (ingestBundle, error) {
 			ingestTopic:          ingestTopic,
 			dlqTopic:             kafkainfra.DLQTopic(dlqPrefix, w.signal),
 			producerBase:         producerBase,
+			scoresProducer:       scoresProducer,
 			consumer:             kafkainfra.NewConsumer(client, cfg.KafkaConsumerMaxPollRecords(), cfg.KafkaConsumerInsertWorkers(), w.signal),
 			ch:                   ch,
 			sidePublishQueueSize: cfg.SidePublishQueueSize(),

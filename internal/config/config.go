@@ -113,6 +113,7 @@ func resolveConfigFilePath(p string) (string, error) {
 
 func setDefaults(v *viper.Viper) {
 	v.SetDefault("server.port", "")
+	v.SetDefault("server.internal_token", "")
 
 	v.SetDefault("mysql.host", "")
 	v.SetDefault("mysql.port", "")

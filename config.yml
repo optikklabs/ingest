@@ -1,5 +1,6 @@
 server:
   port: "18090"
+  internal_token: "localdev-internal-token"
 
 mysql:
   host: "127.0.0.1"

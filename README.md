@@ -43,9 +43,6 @@ for f in db/*.sql; do
 done
 ```
 
-Because schema is now hand-rolled, the old `schema_migrations` tracking table is
-an inert leftover on existing clusters — harmless, drop it whenever.
-
 ## Local Development
 
 ```bash

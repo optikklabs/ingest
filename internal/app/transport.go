@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -17,7 +18,20 @@ import (
 	"google.golang.org/grpc/keepalive"
 
 	"github.com/optikklabs/ingest/internal/infra/auth"
+	"github.com/optikklabs/ingest/internal/ingestion/llmscores"
 )
+
+func requireInternalToken(expected string, next http.Handler) http.Handler {
+	expectedBytes := []byte(expected)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got := []byte(r.Header.Get("X-Internal-Token"))
+		if len(expectedBytes) == 0 || subtle.ConstantTimeCompare(got, expectedBytes) != 1 {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
 func (a *App) addHTTPServerActor(ctx context.Context, g *run.Group) {
 	mux := http.NewServeMux()
@@ -25,6 +39,7 @@ func (a *App) addHTTPServerActor(ctx context.Context, g *run.Group) {
 	mux.HandleFunc("/health", a.health)
 	mux.HandleFunc("/health/live", a.health)
 	mux.HandleFunc("/health/ready", a.health)
+	mux.Handle("/internal/llm/scores", requireInternalToken(a.Config.Server.InternalToken, llmscores.NewHTTPHandler(a.Infra.ScoresProducer)))
 
 	srv := &http.Server{
 		Addr:         ":" + a.Config.Server.Port,

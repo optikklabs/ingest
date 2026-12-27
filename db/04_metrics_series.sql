@@ -19,9 +19,9 @@ CREATE TABLE IF NOT EXISTS optikk.metrics_series (
     -- Host-scoped resource attributes (os.*, host.*, cloud.*, k8s node/cluster)
     -- retained per series for host metadata panels. Allowlisted at ingest.
     resource_attributes Map(LowCardinality(String), String) CODEC(ZSTD(1))
-) ENGINE = ReplicatedReplacingMergeTree('/clickhouse/tables/{shard}/optikk/metrics_series_v2', '{replica}')
+) ENGINE = ReplicatedReplacingMergeTree('/clickhouse/tables/{shard}/optikk/metrics_series_v3', '{replica}')
 PARTITION BY toYYYYMMDD(timestamp)
-ORDER BY (tenant_id, metric_name, toStartOfInterval(timestamp, INTERVAL 6 HOUR), service, fingerprint)
+ORDER BY (tenant_id, metric_name, toStartOfInterval(timestamp, INTERVAL 6 HOUR), service, fingerprint, metric_type, is_monotonic, unit)
 TTL
     timestamp + INTERVAL 3 DAY TO VOLUME 'main',
     timestamp + INTERVAL 30 DAY DELETE
