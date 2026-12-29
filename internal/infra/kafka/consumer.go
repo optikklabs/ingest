@@ -25,11 +25,15 @@ func NewConsumer(client *kgo.Client, maxPollRecords, workers int, signal string)
 }
 
 // RecordHandler processes a batch; it owns panic recovery and DLQ handling.
-type RecordHandler func(ctx context.Context, recs []*kgo.Record)
+type RecordHandler func(ctx context.Context, recs []*kgo.Record) BatchOutcome
+
+type BatchOutcome struct {
+	Inserted, Malformed, Parked, Rejected, Unconfirmed int
+}
 
 type batchJob struct {
 	recs []*kgo.Record
-	done chan struct{}
+	done chan time.Time
 }
 
 func (c *Consumer) Run(ctx context.Context, handle RecordHandler) {
@@ -74,7 +78,7 @@ func (c *Consumer) fetchLoop(ctx context.Context, workerChan chan<- batchJob, co
 
 		job := batchJob{
 			recs: recs,
-			done: make(chan struct{}),
+			done: make(chan time.Time, 1),
 		}
 
 		select {
@@ -84,35 +88,36 @@ func (c *Consumer) fetchLoop(ctx context.Context, workerChan chan<- batchJob, co
 		}
 		metrics.ConsumerInflightBatches.WithLabelValues(c.signal).Inc()
 
-		select {
-		case committerChan <- job:
-		case <-ctx.Done():
-			metrics.ConsumerInflightBatches.WithLabelValues(c.signal).Dec()
-			return
-		}
+		// Once admitted, drain the job and its commit even on shutdown.
+		committerChan <- job
 	}
 }
 
 func (c *Consumer) workerLoop(ctx context.Context, in <-chan batchJob, handle RecordHandler) {
 	for job := range in {
 		start := time.Now()
-		handle(ctx, job.recs)
+		out := handle(ctx, job.recs)
+		if out.Rejected+out.Unconfirmed > 0 {
+			slog.ErrorContext(ctx, "ingest: advancing offsets with unparked records", slog.String("signal", c.signal), slog.Any("outcomes", out))
+		}
 		metrics.ConsumerBatchInsertDuration.WithLabelValues(c.signal).Observe(time.Since(start).Seconds())
-		close(job.done)
+		job.done <- time.Now()
 	}
 }
 
-// committerLoop commits offsets in fetch order. A failed batch is already
-// counted and parked in the DLQ by the handler; its offset commits anyway.
-// Commit uses a detached deadline so batches fetched before shutdown commit.
+// Commit in fetch order, including after measured loss, to keep fresh traffic moving.
 func (c *Consumer) committerLoop(ctx context.Context, in <-chan batchJob) {
 	for job := range in {
-		<-job.done
+		finished := <-job.done
+		metrics.CommitDuration.WithLabelValues(c.signal, "wait").Observe(time.Since(finished).Seconds())
+		start := time.Now()
 		commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commitTimeout)
 		if err := c.client.CommitRecords(commitCtx, job.recs...); err != nil {
+			metrics.CommitErrors.WithLabelValues(c.signal).Inc()
 			slog.ErrorContext(commitCtx, "kafka commit error", slog.Any("error", err))
 		}
 		cancel()
+		metrics.CommitDuration.WithLabelValues(c.signal, "commit").Observe(time.Since(start).Seconds())
 		metrics.ConsumerInflightBatches.WithLabelValues(c.signal).Dec()
 	}
 }

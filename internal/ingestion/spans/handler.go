@@ -3,6 +3,8 @@ package spans
 import (
 	"context"
 
+	"google.golang.org/protobuf/proto"
+
 	tracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 
 	"github.com/optikklabs/ingest/internal/ingestion/core"
@@ -28,7 +30,8 @@ func NewHandler(p core.Publisher[*schema.Row], sp *core.AsyncPublisher[*llmscore
 }
 
 func (h *Handler) Export(ctx context.Context, req *tracepb.ExportTraceServiceRequest) (*tracepb.ExportTraceServiceResponse, error) {
-	rows, usage, tenantID, err := core.ExportOTLP(ctx, "spans",
+	size := proto.Size(req)
+	rows, usage, tenantID, err := core.ExportOTLP(ctx, "spans", size,
 		func(tenantID int64) ([]*schema.Row, []ingestionstats.ResourceUsage, error) {
 			return mapRequest(tenantID, req)
 		},
@@ -37,7 +40,7 @@ func (h *Handler) Export(ctx context.Context, req *tracepb.ExportTraceServiceReq
 	if err != nil {
 		return nil, err
 	}
-	ingestionstats.EmitUsage(h.stats, tenantID, ingestionstats.SignalSpans, usage, req)
+	ingestionstats.EmitUsage(h.stats, tenantID, ingestionstats.SignalSpans, usage, size)
 
 	if scores := llmscores.ExtractFromSpans(rows); len(scores) > 0 {
 		h.scoresPublisher.Enqueue(scores)

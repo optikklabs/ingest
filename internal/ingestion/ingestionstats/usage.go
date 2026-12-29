@@ -1,8 +1,6 @@
 package ingestionstats
 
 import (
-	"google.golang.org/protobuf/proto"
-
 	"github.com/optikklabs/ingest/internal/ingestion/ingestionstats/schema"
 )
 
@@ -15,12 +13,12 @@ type ResourceUsage struct {
 }
 
 // EmitUsage records a request's per-resource usage against the recorder,
-// sizing the whole OTLP request once for byte attribution.
-func EmitUsage(rec Recorder, tenantID int64, signal Signal, usage []ResourceUsage, req proto.Message) {
+// using the serialized request size for byte attribution.
+func EmitUsage(rec Recorder, tenantID int64, signal Signal, usage []ResourceUsage, size int) {
 	if rec == nil {
 		return
 	}
-	if rows := usageRows(uint32(tenantID), signal, usage, uint64(proto.Size(req))); len(rows) > 0 {
+	if rows := usageRows(uint32(tenantID), signal, usage, uint64(size)); len(rows) > 0 {
 		rec.Record(rows)
 	}
 }

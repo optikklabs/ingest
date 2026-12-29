@@ -2,7 +2,11 @@ package spans
 
 import (
 	"fmt"
+	"os"
 	"testing"
+	"time"
+
+	"github.com/ClickHouse/clickhouse-go/v2"
 
 	tracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
@@ -200,5 +204,34 @@ func TestSpanIdentityAndEventTimes(t *testing.T) {
 	events := serializeEvents([]*trace.Span_Event{{}, {TimeUnixNano: 1 << 63}, {TimeUnixNano: 1}})
 	if len(events) != 1 || events[0].TimeUnixNano != 1 {
 		t.Fatal(events)
+	}
+}
+
+func TestSchemaSpanRoundTrip(t *testing.T) {
+	addr := os.Getenv("OPTIKK_TEST_CLICKHOUSE")
+	if addr == "" {
+		t.Skip("requires disposable ClickHouse")
+	}
+	ch, err := clickhouse.Open(&clickhouse.Options{Addr: []string{addr}, Auth: clickhouse.Auth{Username: "default", Password: "localdev"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ch.Close() }()
+	req := benchRequest(1)
+	span := req.ResourceSpans[0].ScopeSpans[0].Spans[0]
+	span.StartTimeUnixNano = uint64(time.Now().UnixNano())
+	span.EndTimeUnixNano = span.StartTimeUnixNano + 123456
+	span.Attributes = []*commonpb.KeyValue{strAttr("db.system", "postgresql"), strAttr("db.name", "orders"), strAttr("db.statement", "SELECT 3")}
+	rows, _, err := mapRequest(732, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = NewClickHouseWriter(ch).Insert(t.Context(), rows); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	err = ch.QueryRow(t.Context(), `SELECT concat(service,'|',environment,'|',name,'|',db_system,'|',db_name,'|',db_statement,'|',toString(duration_nano)) FROM optikk.spans WHERE tenant_id=732 LIMIT 1`).Scan(&got)
+	if err != nil || got != "checkout|prod|GET /api/v1/cart|postgresql|orders|SELECT 3|123456" {
+		t.Fatalf("span %q: %v", got, err)
 	}
 }

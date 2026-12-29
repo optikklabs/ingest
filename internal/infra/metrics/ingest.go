@@ -13,6 +13,11 @@ var (
 		Help:      "Records published to Kafka by the ingest pipeline, by signal and result (ok/err).",
 	}, []string{"signal", "result"})
 
+	DiscardedRecordsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "optikk", Subsystem: "ingest", Name: "discarded_records_total",
+		Help: "Buffered Kafka records discarded before polling, by signal.",
+	}, []string{"signal"})
+
 	ConsumedRecordsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "optikk",
 		Subsystem: "ingest",
@@ -86,11 +91,15 @@ var (
 		Help:      "Records published to a DLQ topic, by signal and coarse reason class.",
 	}, []string{"signal", "reason"})
 
-	RecordsLost = promauto.NewCounterVec(prometheus.CounterOpts{
+	ExportRejected = promauto.NewCounterVec(prometheus.CounterOpts{Namespace: "optikk", Subsystem: "ingest", Name: "export_rejected_total", Help: "OTLP requests over an in-flight byte limit."}, []string{"signal", "reason"})
+	CommitErrors   = promauto.NewCounterVec(prometheus.CounterOpts{Namespace: "optikk", Subsystem: "ingest", Name: "commit_errors_total", Help: "Kafka offset commit failures."}, []string{"signal"})
+	CommitDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{Namespace: "optikk", Subsystem: "ingest", Name: "commit_duration_seconds", Help: "Post-handler wait and Kafka commit latency."}, []string{"signal", "phase"})
+	DLQUnconfirmed = promauto.NewCounterVec(prometheus.CounterOpts{Namespace: "optikk", Subsystem: "ingest", Name: "dlq_unconfirmed_total", Help: "Records with unknown DLQ delivery outcome."}, []string{"signal"})
+	RecordsLost    = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "optikk",
 		Subsystem: "ingest",
 		Name:      "records_lost_total",
-		Help:      "Records dropped after both the CH insert and the DLQ publish failed, by signal.",
+		Help:      "Records rejected by the DLQ after a failed insert, by signal.",
 	}, []string{"signal"})
 
 	MalformedRecords = promauto.NewCounterVec(prometheus.CounterOpts{
@@ -132,7 +141,7 @@ var (
 		Namespace: "optikk",
 		Subsystem: "ingest",
 		Name:      "consumer_batch_insert_duration_seconds",
-		Help:      "Consumer batch handle latency (unmarshal + CH insert + commit), by signal.",
+		Help:      "Consumer batch handle latency (unmarshal + CH insert + any DLQ publish), by signal.",
 		Buckets: []float64{
 			0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10,
 		},

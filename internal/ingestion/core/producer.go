@@ -52,7 +52,7 @@ func (p *Producer[T]) Publish(ctx context.Context, rows []T) error {
 		})
 	}
 
-	if err := p.base.PublishBatch(ctx, records); err != nil {
+	if err := p.base.PublishBatch(ctx, records).FirstErr(); err != nil {
 		return fmt.Errorf("core producer: publish batch: %w", err)
 	}
 	return nil

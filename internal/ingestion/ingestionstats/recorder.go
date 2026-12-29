@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	jitter "math/rand/v2"
 	"os"
-
 	"strings"
 	"sync"
 	"time"
@@ -103,6 +102,14 @@ func (r *HourlyRecorder) run() {
 		case <-r.done:
 			timer.Stop()
 			r.flush()
+			if len(r.pending) > 0 {
+				var records, bytes uint64
+				for _, row := range r.pending {
+					records += row.RecordCount
+					bytes += row.ByteCount
+				}
+				slog.Error("usage not persisted on shutdown", slog.Uint64("records", records), slog.Uint64("bytes", bytes))
+			}
 			return
 		case <-timer.C:
 			r.flush()
@@ -114,9 +121,17 @@ func (r *HourlyRecorder) run() {
 // A failed or ambiguous acknowledgement replays exactly the same increments.
 // ReplacingMergeTree and FINAL give retries one logical row per increment.
 func (r *HourlyRecorder) flush() {
-	if len(r.pending) == 0 {
-		r.pending = r.snapshot()
+	// A failed persist leaves pending intact. Include the final live
+	// snapshot before replaying any files, even if recovery coincides with close.
+	r.mu.Lock()
+	closing := r.closing
+	if len(r.pending) == 0 || closing {
+		for _, row := range r.rows {
+			r.pending = append(r.pending, row)
+		}
+		clear(r.rows)
 	}
+	r.mu.Unlock()
 	if err := os.MkdirAll(r.spool, 0o700); err != nil {
 		r.failed(err)
 		return
@@ -139,7 +154,21 @@ func (r *HourlyRecorder) flush() {
 		r.failed(err)
 		return
 	}
+	// Bound shutdown as a whole, but give each replay its own timeout during recovery.
+	ctx := context.Background()
+	var stop <-chan struct{} = r.done
+	if closing {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, publishTimeout)
+		defer cancel()
+		stop = ctx.Done()
+	}
 	for _, entry := range entries {
+		select {
+		case <-stop:
+			return
+		default:
+		}
 		if !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
@@ -154,8 +183,8 @@ func (r *HourlyRecorder) flush() {
 			r.failed(err)
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), publishTimeout)
-		err = r.pub.Publish(ctx, rows)
+		pubCtx, cancel := context.WithTimeout(ctx, publishTimeout)
+		err = r.pub.Publish(pubCtx, rows)
 		cancel()
 		if err != nil {
 			r.failed(err)
@@ -195,17 +224,6 @@ func (r *HourlyRecorder) persist(root *os.Root) error {
 func (r *HourlyRecorder) failed(err error) {
 	metrics.IngestionStatsFlushFailures.Inc()
 	slog.Warn("ingestion_stats: flush failed, retaining increments for retry", slog.Any("error", err))
-}
-
-func (r *HourlyRecorder) snapshot() []*schema.StatRow {
-	r.mu.Lock()
-	rows := make([]*schema.StatRow, 0, len(r.rows))
-	for _, row := range r.rows {
-		rows = append(rows, row)
-	}
-	r.rows = make(map[statKey]*schema.StatRow)
-	r.mu.Unlock()
-	return rows
 }
 
 func (r *HourlyRecorder) Close() {

@@ -53,13 +53,14 @@ func dedupToken(signal string, recs []*kgo.Record) string {
 }
 
 func NewInsertHandler[T Row](signal string, writer Writer[T], dlq *DLQ, newRow func() T) kafkainfra.RecordHandler {
-	return func(ctx context.Context, recs []*kgo.Record) {
+	return func(ctx context.Context, recs []*kgo.Record) (outcome kafkainfra.BatchOutcome) {
+		valid := recs
+		malformed := 0
+
 		// Derive from WithoutCancel so an already-fetched batch finishes
 		// inserting or parking in the DLQ during graceful shutdown.
 		workCtx := context.WithoutCancel(ctx)
-		// A panic must not escape to the consumer: it would halt commits and
-		// kill every signal consumer in the pod. DLQ the batch like an insert
-		// failure so offsets never advance past an un-inserted, un-DLQ'd batch.
+		// A mapper panic parks the valid prefix and the unprocessed suffix.
 		defer func() {
 			if p := recover(); p != nil {
 				slog.ErrorContext(workCtx, "ingest consumer: handler panic → DLQ",
@@ -69,15 +70,21 @@ func NewInsertHandler[T Row](signal string, writer Writer[T], dlq *DLQ, newRow f
 					slog.String("stack", string(debug.Stack())),
 				)
 				dlqCtx, cancel := context.WithTimeout(workCtx, insertTimeout)
-				dlq.PublishAll(dlqCtx, recs, DLQReasonPanic, fmt.Errorf("worker panic: %v", p))
+				outcome = dlq.PublishAll(dlqCtx, append(valid, recs[len(valid)+malformed:]...), DLQReasonPanic, fmt.Errorf("worker panic: %v", p))
 				cancel()
 			}
+			outcome.Malformed = malformed
 		}()
 		rows := make([]T, 0, len(recs))
 
-		for _, rec := range recs {
+		for idx, rec := range recs {
 			row := newRow()
 			if err := proto.Unmarshal(rec.Value, row); err != nil {
+				if malformed == 0 {
+					// Only copy when filtering. Appending must never overwrite the commit batch.
+					valid = slices.Clip(recs[:idx])
+				}
+				malformed++
 				metrics.MalformedRecords.WithLabelValues(signal).Inc()
 				slog.WarnContext(workCtx, "ingest consumer: dropped malformed record",
 					slog.String("signal", signal),
@@ -88,9 +95,12 @@ func NewInsertHandler[T Row](signal string, writer Writer[T], dlq *DLQ, newRow f
 				continue
 			}
 			rows = append(rows, row)
+			if malformed > 0 {
+				valid = append(valid, rec)
+			}
 		}
 		if len(rows) == 0 {
-			return
+			return outcome
 		}
 		// A hung ClickHouse connection must not wedge the worker (and, via
 		// in-order commits, every batch behind it). On expiry the batch is
@@ -98,7 +108,7 @@ func NewInsertHandler[T Row](signal string, writer Writer[T], dlq *DLQ, newRow f
 		insertCtx, cancel := context.WithTimeout(workCtx, insertTimeout)
 		defer cancel()
 		insertCtx = clickhouse.Context(insertCtx, clickhouse.WithSettings(clickhouse.Settings{
-			"insert_deduplication_token": dedupToken(signal, recs),
+			"insert_deduplication_token": dedupToken(signal, valid),
 		}))
 		if err := writer.Insert(insertCtx, rows); err != nil {
 			slog.ErrorContext(workCtx, "ingest consumer: ClickHouse insert failed → DLQ",
@@ -107,8 +117,11 @@ func NewInsertHandler[T Row](signal string, writer Writer[T], dlq *DLQ, newRow f
 				slog.Any("error", err),
 			)
 			dlqCtx, dlqCancel := context.WithTimeout(workCtx, insertTimeout)
-			dlq.PublishAll(dlqCtx, recs, DLQReasonInsertFailure, err)
+			outcome = dlq.PublishAll(dlqCtx, valid, DLQReasonInsertFailure, err)
 			dlqCancel()
+		} else {
+			outcome.Inserted = len(rows)
 		}
+		return outcome
 	}
 }

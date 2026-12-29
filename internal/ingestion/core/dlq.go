@@ -2,21 +2,28 @@ package core
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"strconv"
 
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	kafkainfra "github.com/optikklabs/ingest/internal/infra/kafka"
 	"github.com/optikklabs/ingest/internal/infra/metrics"
 )
 
+type batchPublisher interface {
+	PublishBatch(context.Context, []*kgo.Record) kgo.ProduceResults
+}
+
 type DLQ struct {
-	base   *kafkainfra.Producer
+	base   batchPublisher
 	topic  string
 	signal string
 }
 
-func NewDLQ(base *kafkainfra.Producer, topic, signal string) *DLQ {
+func NewDLQ(base batchPublisher, topic, signal string) *DLQ {
 	return &DLQ{base: base, topic: topic, signal: signal}
 }
 
@@ -27,9 +34,10 @@ const (
 	DLQReasonPanic         = "panic"
 )
 
-func (d *DLQ) PublishAll(ctx context.Context, recs []*kgo.Record, reasonClass string, reason error) {
+func (d *DLQ) PublishAll(ctx context.Context, recs []*kgo.Record, reasonClass string, reason error) (outcome kafkainfra.BatchOutcome) {
 	if d == nil || len(recs) == 0 {
-		return
+		outcome.Rejected = len(recs)
+		return outcome
 	}
 	reasonStr := ""
 	if reason != nil {
@@ -42,25 +50,33 @@ func (d *DLQ) PublishAll(ctx context.Context, recs []*kgo.Record, reasonClass st
 			Key:   r.Key,
 			Value: r.Value,
 			Headers: []kgo.RecordHeader{
+				{Key: "x-source-topic", Value: []byte(r.Topic)},
+				{Key: "x-source-partition", Value: strconv.AppendInt(nil, int64(r.Partition), 10)},
+				{Key: "x-source-offset", Value: strconv.AppendInt(nil, r.Offset, 10)},
 				{Key: "x-dlq-reason", Value: []byte(reasonStr)},
 				{Key: "x-dlq-signal", Value: []byte(d.signal)},
 			},
 		})
 	}
-	if err := d.base.PublishBatch(ctx, out); err == nil {
-		metrics.DLQRecordsTotal.WithLabelValues(d.signal, reasonClass).Add(float64(len(recs)))
-	} else {
-		metrics.RecordsLost.WithLabelValues(d.signal).Add(float64(len(recs)))
-		first, last := recs[0], recs[len(recs)-1]
-		slog.ErrorContext(ctx, "core dlq: publish failed, records lost",
-			slog.String("topic", d.topic),
-			slog.String("signal", d.signal),
-			slog.Int("records", len(out)),
-			slog.Int("first_partition", int(first.Partition)),
-			slog.Int64("first_offset", first.Offset),
-			slog.Int("last_partition", int(last.Partition)),
-			slog.Int64("last_offset", last.Offset),
-			slog.Any("error", err),
-		)
+	results := d.base.PublishBatch(ctx, out)
+	for _, res := range results {
+		switch {
+		case res.Err == nil:
+			outcome.Parked++
+		case errors.Is(res.Err, kerr.MessageTooLarge), errors.Is(res.Err, kerr.InvalidRecord),
+			errors.Is(res.Err, kerr.TopicAuthorizationFailed), errors.Is(res.Err, kerr.InvalidTopicException),
+			errors.Is(res.Err, kgo.ErrMaxBuffered):
+			outcome.Rejected++
+		default:
+			// A timeout or transport failure can occur after the broker wrote the record.
+			outcome.Unconfirmed++
+		}
 	}
+	metrics.DLQRecordsTotal.WithLabelValues(d.signal, reasonClass).Add(float64(outcome.Parked))
+	metrics.RecordsLost.WithLabelValues(d.signal).Add(float64(outcome.Rejected))
+	metrics.DLQUnconfirmed.WithLabelValues(d.signal).Add(float64(outcome.Unconfirmed))
+	if err := results.FirstErr(); err != nil {
+		slog.ErrorContext(ctx, "DLQ publish incomplete", slog.String("topic", d.topic), slog.Any("error", err))
+	}
+	return outcome
 }

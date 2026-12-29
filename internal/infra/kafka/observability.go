@@ -56,7 +56,11 @@ func (hooks) OnProduceRecordUnbuffered(r *kgo.Record, err error) {
 	metrics.IngestRecordBytes.WithLabelValues(signal).Add(float64(len(r.Value)))
 }
 
-func (hooks) OnFetchRecordUnbuffered(r *kgo.Record, _ bool) {
+func (hooks) OnFetchRecordUnbuffered(r *kgo.Record, polled bool) {
+	if !polled {
+		metrics.DiscardedRecordsTotal.WithLabelValues(signalFromTopic(r.Topic)).Inc()
+		return
+	}
 	metrics.ConsumedRecordsTotal.WithLabelValues(signalFromTopic(r.Topic)).Inc()
 }
 

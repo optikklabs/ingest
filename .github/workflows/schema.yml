@@ -1,0 +1,36 @@
+name: Database contracts
+on: [pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  schema:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        schema: [fresh, upgrade]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Start disposable ClickHouse
+        run: |
+          config="$PWD/db/config.d"
+          docker run -d --name ch -e CLICKHOUSE_PASSWORD=localdev -p 127.0.0.1:29190:9000 \
+            -v "$config/keeper.xml:/etc/clickhouse-server/config.d/keeper.xml:ro" \
+            -v "$config/macros.xml:/etc/clickhouse-server/config.d/macros.xml:ro" \
+            -v "$config/storage.xml:/etc/clickhouse-server/config.d/storage.xml:ro" clickhouse/clickhouse-server:26.10
+          timeout 120 bash -c 'until docker exec ch clickhouse-client --password localdev -q "SELECT count() FROM system.zookeeper WHERE path = char(47)"; do sleep 2; done'
+      - name: Load previous schema for upgrade check
+        if: matrix.schema == 'upgrade'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || 'HEAD^' }}
+        run: |
+          git archive "$BASE" db | tar -x -C "$RUNNER_TEMP"
+          cat "$RUNNER_TEMP"/db/[0-9]*.sql | docker exec -i ch clickhouse-client --password localdev -mn
+      - run: cat db/[0-9]*.sql | docker exec -i ch clickhouse-client --password localdev -mn
+      - run: go test -race -count=1 -run TestSchema ./internal/ingestion/spans
+        env:
+          OPTIKK_TEST_CLICKHOUSE: 127.0.0.1:29190

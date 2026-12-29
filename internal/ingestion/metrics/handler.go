@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	metricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 
 	"github.com/optikklabs/ingest/internal/ingestion/core"
@@ -33,7 +35,8 @@ func NewHandler(mp core.Publisher[*schema.Row], sp core.Publisher[*seriesschema.
 
 func (h *Handler) Export(ctx context.Context, req *metricspb.ExportMetricsServiceRequest) (*metricspb.ExportMetricsServiceResponse, error) {
 	var seriesRows []*seriesschema.SeriesRow
-	_, usage, tenantID, err := core.ExportOTLP(ctx, "metrics",
+	size := proto.Size(req)
+	_, usage, tenantID, err := core.ExportOTLP(ctx, "metrics", size,
 		func(tenantID int64) ([]*schema.Row, []ingestionstats.ResourceUsage, error) {
 			rows, series, usage, mapErr := mapRequest(tenantID, req)
 			if mapErr != nil {
@@ -47,7 +50,7 @@ func (h *Handler) Export(ctx context.Context, req *metricspb.ExportMetricsServic
 	if err != nil {
 		return nil, err
 	}
-	ingestionstats.EmitUsage(h.stats, tenantID, ingestionstats.SignalMetrics, usage, req)
+	ingestionstats.EmitUsage(h.stats, tenantID, ingestionstats.SignalMetrics, usage, size)
 	return &metricspb.ExportMetricsServiceResponse{}, nil
 }
 
