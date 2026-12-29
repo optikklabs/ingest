@@ -1,18 +1,48 @@
-name: Release Ingest
+name: Ingest
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish container image
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 jobs:
   checks:
-    name: Verify
-    uses: ./.github/workflows/build.yml
+    name: Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out Ingest
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check Go module files
+        run: go mod tidy -diff
+      - name: Run go vet
+        run: go vet ./...
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.11
+      - name: Run tests with race detection
+        run: go test -race ./...
+      - name: Build Ingest
+        run: go build -o bin/ingest ./cmd/ingest
 
   release:
     name: Publish container image
     needs: checks
+    if: github.event_name == 'push' || inputs.publish
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -30,7 +60,7 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           default_bump: patch
       - name: Set container image name
-        run: echo "IMAGE_NAME=$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+        run: echo "IMAGE_NAME=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
       - name: Sign in to GitHub Container Registry

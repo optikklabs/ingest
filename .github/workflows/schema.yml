@@ -1,4 +1,4 @@
-name: Database schema tests
+name: Database
 
 on: [pull_request, workflow_dispatch]
 
