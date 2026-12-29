@@ -1,4 +1,4 @@
-.PHONY: build run fmt vet proto lint test vulncheck
+.PHONY: build run fmt vet proto lint test
 
 PROTO_FILES := $(shell find internal -name '*.proto')
 
@@ -24,6 +24,3 @@ lint:
 
 test:
 	go test -race ./...
-
-vulncheck:
-	go run golang.org/x/vuln/cmd/govulncheck@latest ./...

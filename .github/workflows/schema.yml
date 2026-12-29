@@ -1,21 +1,27 @@
-name: Database contracts
+name: Database schema tests
+
 on: [pull_request, workflow_dispatch]
+
 permissions:
   contents: read
+
 jobs:
   schema:
+    name: Schema (${{ matrix.schema }})
     runs-on: ubuntu-latest
     strategy:
       matrix:
         schema: [fresh, upgrade]
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out Ingest
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v5
+      - name: Set up Go
+        uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Start disposable ClickHouse
+      - name: Start ClickHouse
         run: |
           config="$PWD/db/config.d"
           docker run -d --name ch -e CLICKHOUSE_PASSWORD=localdev -p 127.0.0.1:29190:9000 \
@@ -30,7 +36,9 @@ jobs:
         run: |
           git archive "$BASE" db | tar -x -C "$RUNNER_TEMP"
           cat "$RUNNER_TEMP"/db/[0-9]*.sql | docker exec -i ch clickhouse-client --password localdev -mn
-      - run: cat db/[0-9]*.sql | docker exec -i ch clickhouse-client --password localdev -mn
-      - run: go test -race -count=1 -run TestSchema ./internal/ingestion/spans
+      - name: Apply ClickHouse schema
+        run: cat db/[0-9]*.sql | docker exec -i ch clickhouse-client --password localdev -mn
+      - name: Run schema integration tests
+        run: go test -race -count=1 -run TestSchema ./internal/ingestion/spans
         env:
           OPTIKK_TEST_CLICKHOUSE: 127.0.0.1:29190

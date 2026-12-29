@@ -1,4 +1,4 @@
-name: Release
+name: Release Ingest
 
 on:
   push:
@@ -7,9 +7,11 @@ on:
 
 jobs:
   checks:
+    name: Verify
     uses: ./.github/workflows/build.yml
 
   release:
+    name: Publish container image
     needs: checks
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -17,23 +19,28 @@ jobs:
       contents: write
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out Ingest
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - id: tag
+      - name: Create release tag
+        id: tag
         uses: mathieudutour/github-tag-action@v6.2
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           default_bump: patch
-      - name: Lowercase image name
+      - name: Set container image name
         run: echo "IMAGE_NAME=$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Sign in to GitHub Container Registry
+        uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
+      - name: Build and publish image
+        uses: docker/build-push-action@v6
         with:
           context: .
           push: true
